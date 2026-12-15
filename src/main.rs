@@ -1,0 +1,181 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod actions;
+mod catalog;
+
+use actions::Request;
+use catalog::Settings;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex, mpsc};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Fullscreen, WindowBuilder},
+};
+
+enum Message {
+    Window(String),
+    Response(String),
+}
+
+fn respond(proxy: &EventLoopProxy<Message>, id: u64, res: catalog::Result<Value>) {
+    let answer = match res {
+        Ok(v) => json!([id, v, null]),
+        Err(e) => json!([id, null, catalog::friendly(e.as_ref())]),
+    };
+    let _ = proxy.send_event(Message::Response(format!("window.reply(...{answer})")));
+}
+
+fn main() -> wry::Result<()> {
+    let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let (width, height) = event_loop
+        .primary_monitor()
+        .map(|m| {
+            let size = m.size().to_logical::<f64>(m.scale_factor());
+            (
+                (size.width - 32.).clamp(800., 1250.),
+                (size.height - 90.).clamp(530., 828.),
+            )
+        })
+        .unwrap_or((1140., 735.));
+    let builder = WindowBuilder::new()
+        .with_title("Проводник")
+        .with_inner_size(LogicalSize::new(width, height))
+        .with_min_inner_size(LogicalSize::new(760., 490.));
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_titlebar_buttons_hidden(true)
+            .with_fullsize_content_view(true)
+    };
+    let window = builder.build(&event_loop).expect("Не удалось создать окно");
+    // Serialize writes. Keep directory reads and thumbnail decoding off the UI thread.
+    let settings = Arc::new(Mutex::new(Settings::load()));
+    let (tx, rx) = mpsc::channel::<Request>();
+    let (scan, scans) = mpsc::channel::<Request>();
+    let (thumb, thumbs) = mpsc::channel::<Request>();
+    for receiver in [scans, thumbs] {
+        let tasks = Arc::new(Mutex::new(receiver));
+        for _ in 0..2 {
+            let (proxy, settings, tasks) = (proxy.clone(), settings.clone(), tasks.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let next = tasks.lock().unwrap().recv();
+                    let Ok(req) = next else { break };
+                    let result = if req.op == "list" {
+                        let snapshot = settings.lock().unwrap().clone();
+                        catalog::list(&snapshot, &req.path, &req.name)
+                    } else {
+                        actions::preview(&req)
+                    };
+                    respond(&proxy, req.id, result);
+                }
+            });
+        }
+    }
+    let events = proxy.clone();
+    std::thread::spawn(move || {
+        for req in rx {
+            let id = req.id;
+            let mut snapshot = settings.lock().unwrap().clone();
+            let result = actions::apply(&mut snapshot, req);
+            let saved = snapshot.save();
+            *settings.lock().unwrap() = snapshot;
+            respond(&events, id, result.and_then(|v| saved.map(|_| v)));
+        }
+    });
+    let initial = std::env::args_os()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .and_then(|p| std::path::absolute(p).ok());
+    let html = include_str!("../ui/index.html")
+        .replace("/*CSS*/", include_str!("../ui/style.css"))
+        .replace(
+            "/*JS*/",
+            &[
+                include_str!("../ui/icons.js"),
+                include_str!("../ui/app.js"),
+                include_str!("../ui/commands.js"),
+            ]
+            .join("\n"),
+        );
+    let web = wry::WebViewBuilder::new()
+        .with_initialization_script(format!(
+            "window.startPath={};window.customFrame={};",
+            json!(initial),
+            cfg!(target_os = "macos")
+        ))
+        .with_html(html)
+        .with_navigation_handler(|url| url == "about:blank")
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_ipc_handler(move |req| {
+            let Ok(r) = serde_json::from_str::<Request>(req.body()) else {
+                return;
+            };
+            match r.op.as_str() {
+                "window" => {
+                    let _ = proxy.send_event(Message::Window(r.name));
+                }
+                "list" => {
+                    let _ = scan.send(r);
+                }
+                "thumb" | "text" => {
+                    let _ = thumb.send(r);
+                }
+                _ => {
+                    let _ = tx.send(r);
+                }
+            }
+        });
+    #[cfg(not(target_os = "linux"))]
+    let view = web.build(&window)?;
+    #[cfg(target_os = "linux")]
+    let view = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        web.build_gtk(window.default_vbox().unwrap())?
+    };
+    let mut was_fullscreen = false;
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *flow = ControlFlow::Exit,
+            Event::MainEventsCleared => {
+                // macOS may also leave full screen through its own window controls.
+                let active = window.fullscreen().is_some();
+                if active != was_fullscreen {
+                    was_fullscreen = active;
+                    let _ = view.evaluate_script(&format!("window.showFullscreen?.({active})"));
+                }
+            }
+            Event::UserEvent(Message::Response(js)) => {
+                let _ = view.evaluate_script(&js);
+            }
+            Event::UserEvent(Message::Window(name)) => match name.as_str() {
+                "close" => *flow = ControlFlow::Exit,
+                "min" => window.set_minimized(true),
+                "max" => {
+                    let enter = window.fullscreen().is_none();
+                    window.set_fullscreen(enter.then_some(Fullscreen::Borderless(None)));
+                }
+                "exitFullscreen" => window.set_fullscreen(None),
+                "drag" if window.fullscreen().is_none() => {
+                    let _ = window.drag_window();
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;

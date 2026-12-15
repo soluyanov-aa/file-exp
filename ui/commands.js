@@ -1,0 +1,460 @@
+const option = (id, ic, title, key = '', enabled = true) =>
+  `<button data-act="${id}" ${enabled?'':'disabled'}>${icon(ic,17)}${esc(title)}<small>${esc(key)}</small></button>`
+const checked = (id, title, yes) => option(id, yes ? 'check' : '', title)
+
+function popup(e, rows, context = false) {
+  const rect = e?.target?.closest('button')?.getBoundingClientRect()
+  menu.innerHTML = rows.filter(Boolean).join('')
+  menu.hidden = false
+  const left = context ? e.clientX : rect?.left ?? 15,
+    top = context ? e.clientY : rect?.bottom ?? 152
+  menu.style.left = Math.max(4, Math.min(left, innerWidth - menu.offsetWidth - 6)) + 'px'
+  menu.style.top = Math.max(4, Math.min(top + 3, innerHeight - menu.offsetHeight - 6)) + 'px'
+}
+
+function ask(title, action, value, body = '') {
+  return new Promise(resolve => {
+    dialog.innerHTML = '<form method="dialog"><h2>' + esc(title) + '</h2>' + esc(body) + (value === null ?
+        '' : '<input required autocomplete="off" spellcheck="false" aria-label="Имя">') +
+      '<div class="actions"><button type="button" id="cancel">Отмена</button><button class="primary" value="ok">' +
+      esc(action) + '</button></div></form>'
+    dialog.returnValue = ''
+    dialog.showModal()
+    const input = dialog.querySelector('input')
+    if (input) {
+      input.value = value;
+      input.focus()
+      input.setSelectionRange(0, value.lastIndexOf('.') > 0 ? value.lastIndexOf('.') : value.length)
+    }
+    $('#cancel').onclick = () => dialog.close('cancel')
+    dialog.onclose = () => resolve(dialog.returnValue === 'ok' ? input?.value ?? true : null)
+  })
+}
+
+function protectedPath(f) {
+  return f?.icon === 'drive' || f?.path === data.home || data.places.some(x => x.path === f?.path) ||
+    data.drives.some(x => x.path === f?.path) || tab.path === '@home' && data.settings.pins.includes(f?.path)
+}
+async function mutate(op, args, success = '') {
+  if (working) return toast('Дождитесь завершения операции')
+  working = true
+  let select = []
+  try {
+    if (op === 'paste') toast('Обработка файлов…', 0)
+    select = await request(op, args)
+    if (op === 'paste' && args.flag) clip = null
+    if (op === 'new' && tab.path === '@home') await load(args.path, '', 'go', select)
+    else await load(tab.path, tab.deep, 'refresh', select)
+    if (success) toast(success)
+  } catch (err) {
+    await load()
+    toast(err.message, 5000)
+  } finally {
+    working = false
+  }
+}
+
+function openItem(f, extra = false) {
+  if (!f) return
+  if (f.dir) return extra ? newTab(f.path) : go(f.path)
+  request('open', {
+    path: f.path
+  }).then(() => {
+    if (tab.path === '@home') load()
+  })
+}
+
+function choose(index, shift = false, toggle = false) {
+  if (!items[index]) return
+  if (!toggle) selected.clear()
+  if (shift && anchor != null) {
+    for (let i = Math.min(anchor, index); i <= Math.max(anchor, index); i++) selected.add(items[i].path)
+  } else {
+    const p = items[index].path
+    if (toggle && selected.has(p)) selected.delete(p)
+    else selected.add(p)
+    anchor = index
+  }
+  update()
+}
+let menuFile = null
+
+function context(e, f) {
+  menuFile = f
+  const has = !!f,
+    only = selected.size <= 1,
+    canEdit = has && !protectedPath(f) && !chosen().some(protectedPath)
+  const pin = f?.dir && data.settings.pins.includes(f.path)
+  const star = has && data.settings.stars.includes(f.path)
+  popup(e, [
+    has && only && option('open', 'open', 'Открыть', 'Enter'),
+    f?.dir && only && option('openTab', 'plus', 'Открыть в новой вкладке'),
+    has && only && f.parent && option('location', 'folder', 'Открыть расположение'),
+    has && '<hr>',
+    canEdit && option('cut', 'cut', 'Вырезать', 'Ctrl+X'),
+    canEdit && option('copy', 'copy', 'Копировать', 'Ctrl+C'),
+    !has && normal() && option('paste', 'paste', 'Вставить', 'Ctrl+V', !!clip),
+    canEdit && only && option('rename', 'rename', 'Переименовать', 'F2'),
+    !has && normal() && option('folder', 'folder', 'Создать папку', 'Ctrl+Shift+N'),
+    !has && normal() && option('file', 'file', 'Создать файл'),
+    !has && option('refresh', 'refresh', 'Обновить', 'F5'),
+    has && only && f.dir && option('pin', 'pin', pin ? 'Открепить от быстрого доступа' :
+      'Закрепить в быстром доступе'),
+    has && only && option('star', 'star', star ? 'Убрать из избранного' : 'Добавить в избранное'),
+    canEdit && '<hr>', canEdit && option('trash', 'trash', 'В корзину', 'Del'),
+    option('details', 'details', details ? 'Скрыть сведения' : 'Показать сведения', 'Alt+P')
+  ], true)
+}
+
+function changeSort(key) {
+  tab.desc = tab.sort === key ? !tab.desc : key === 'modified'
+  tab.sort = key
+  showFiles()
+}
+async function action(a, e) {
+  const f = menuFile || one()
+  const paths = menuFile ? [menuFile.path] : [...selected]
+  menuFile = null
+  if (a === 'newtab') return newTab()
+  if (a === 'closeTab') return closeTab(e ? tabs[e.target.closest('.tab').dataset.tab] : tab)
+  if (['min', 'max', 'close'].includes(a)) return frame(a)
+  if (!data) return
+  const settings = data.settings
+  if (['cut', 'copy', 'rename', 'trash'].includes(a) && (!paths.length || paths.some(p => protectedPath({
+      path: p
+    })))) return
+  switch (a) {
+    case 'parents':
+      return popup(e, data.crumbs.map(x => '<button data-go="' + esc(x.path) + '">' + glyph(placeIcon(x
+        .path), 18) + '<span class="clip">' + esc(label(x.path)) + '</span></button>'))
+    case 'back':
+    case 'forward':
+      return historyGo(a)
+    case 'up':
+      return go(tab.deep ? tab.path : data.parent || '@pc')
+    case 'refresh':
+      return load()
+    case 'open':
+      return openItem(f)
+    case 'openTab':
+      return openItem(f, true)
+    case 'location':
+      return load(f.parent, '', 'go', [f.path])
+    case 'details':
+      details = !details;
+      showDetails();
+      showTools();
+      break
+    case 'drives':
+    case 'quickAccess':
+    case 'recent':
+    case 'volumes':
+    case 'places':
+      collapsed.has(a) ? collapsed.delete(a) : collapsed.add(a)
+      showSide();
+      showFiles();
+      break
+    case 'new':
+      return popup(e, [option('folder', 'folder', 'Папку', 'Ctrl+Shift+N'), option('file', 'file',
+        'Текстовый документ')])
+    case 'folder':
+    case 'file': {
+      if (!normal() && tab.path !== '@home') return
+      const folder = a === 'folder'
+      const path = tab.path === '@home' ? data.home : tab.path
+      const name = await ask(folder ? 'Новая папка' : 'Новый файл', 'Создать', folder ? 'Новая папка' :
+        'Новый файл.txt', tab.path === '@home' ? path : '')
+      if (name) return mutate('new', {
+        path,
+        name,
+        flag: folder
+      })
+      break
+    }
+    case 'rename': {
+      if (!f) return
+      const name = await ask('Переименовать', 'Сохранить', f.name)
+      if (name && name !== f.name) return mutate('rename', {
+        path: f.path,
+        name
+      })
+      break
+    }
+    case 'trash': {
+      const msg = paths.length === 1 ? '«' + label(paths[0]) + '»' : 'Выбрано объектов: ' + paths.length
+      if (await ask('Переместить в корзину?', 'В корзину', null, msg)) return mutate('trash', {
+        paths
+      }, 'Перемещено в корзину')
+      break
+    }
+    case 'copy':
+    case 'cut':
+      clip = {
+        paths,
+        cut: a === 'cut'
+      }
+      showFiles();
+      toast((clip.cut ? 'Готово к перемещению: ' : 'Скопировано: ') + paths.length);
+      break
+    case 'paste':
+      if (clip && normal()) return mutate('paste', {
+        paths: clip.paths,
+        path: tab.path,
+        flag: clip.cut
+      }, 'Готово')
+      break
+    case 'pin':
+    case 'star': {
+      if (!f) return
+      const flag = !settings[a + 's'].includes(f.path)
+      return mutate(a, {
+        path: f.path,
+        flag
+      }, a === 'pin' ? (flag ? 'Папка закреплена' : 'Папка откреплена') : (flag ?
+        'Добавлено в избранное' : 'Удалено из избранного'))
+    }
+    case 'sort':
+      return popup(e, [...Object.entries(columns()).map(([k, v]) => checked('sort-' + k, v, k === tab
+        .sort)), '<hr>', checked('asc', 'По возрастанию', !tab.desc), checked('desc', 'По убыванию', tab
+          .desc)
+      ])
+    case 'asc':
+    case 'desc':
+      tab.sort ||= 'name';
+      tab.desc = a === 'desc';
+      showFiles();
+      break
+    case 'view':
+      return popup(e, [checked('list', 'Таблица', tab.view === 'list'), checked('grid', 'Крупные значки',
+        tab.view === 'grid'), '<hr>', checked('compact', 'Компактный вид', settings.compact), checked(
+        'side', 'Область навигации', side), checked('details', 'Область сведений', details), checked(
+        'hidden', 'Скрытые элементы', settings.hidden)])
+    case 'more':
+      return popup(e, [option('all', 'check', 'Выделить всё', 'Ctrl+A'), option('invert', 'list',
+        'Обратить выделение'), option('pin', 'pin', settings.pins.includes(f?.path) ?
+        'Открепить папку' : 'Закрепить папку', '', !!f?.dir), '<hr>', option('settings', 'gear',
+        'Параметры')])
+    case 'settings':
+      return popup(e, [checked('dark', 'Тёмная тема', settings.dark), checked('hidden', 'Скрытые элементы',
+        settings.hidden), checked('compact', 'Компактный вид', settings.compact), checked('side',
+        'Область навигации', side)])
+    case 'dark':
+    case 'hidden':
+    case 'compact':
+      return mutate(a, {
+        flag: !settings[a]
+      })
+    case 'side':
+      side = !side;
+      showSide();
+      break
+    case 'grid':
+    case 'list':
+      tab.view = a;
+      showFiles();
+      break
+    case 'all':
+    case 'invert':
+      selected = new Set(items.filter(f => (tab.path !== '@home' || !f.dir) && (a === 'all' || !selected
+        .has(f.path))).map(f => f.path));
+      update();
+      break
+    case 'cancelSearch':
+      search.value = '';
+      tab.filter = '';
+      go(tab.path);
+      break
+    default:
+      if (a.startsWith('sort-')) changeSort(a.slice(5))
+  }
+}
+document.oncontextmenu = e => {
+  if (e.target.closest('input')) return
+  e.preventDefault()
+  if (!data || dialog.open) return
+  const el = e.target.closest('[data-i]')
+  const link = e.target.closest('aside [data-go]')?.dataset.go
+  if (link && !virtual(link)) {
+    selected.clear();
+    update()
+    context(e, {
+      path: link,
+      name: label(link),
+      dir: true,
+      icon: placeIcon(link)
+    })
+  } else if (main.contains(e.target)) {
+    if (el) {
+      const idx = +el.dataset.i
+      if (!selected.has(items[idx].path)) choose(idx)
+      context(e, items[idx])
+      if (selected.size > 1) menuFile = null
+    } else {
+      selected.clear();
+      update();
+      context(e, null)
+    }
+  }
+}
+document.onmousedown = e => {
+  if (!menu.contains(e.target)) {
+    menu.hidden = true;
+    menuFile = null
+  }
+  if (e.button === 0 && e.target.closest('header') && !e.target.closest('button,.tab')) frame(e.detail ===
+    2 ? 'max' : 'drag')
+  if (e.button === 1) {
+    const t = e.target.closest('.tab'),
+      p = e.target.closest('[data-go]'),
+      row = e.target.closest('[data-i]')
+    if (t) closeTab(tabs[t.dataset.tab])
+    else if (p) newTab(p.dataset.go)
+    else if (row && items[row.dataset.i].dir) newTab(items[row.dataset.i].path)
+    e.preventDefault()
+  }
+}
+document.onclick = e => {
+  menu.hidden = true
+  const t = e.target.closest('.tab'),
+    a = e.target.closest('[data-act]'),
+    p = e.target.closest('[data-go]'),
+    row = e.target.closest('[data-i]'),
+    sort = e.target.closest('[data-sort]')
+  if (a) return action(a.dataset.act, e)
+  if (t) return switchTab(tabs[t.dataset.tab])
+  if (!data) return
+  if (p) return e.metaKey || e.ctrlKey ? newTab(p.dataset.go) : go(p.dataset.go)
+  if (sort) return changeSort(sort.dataset.sort)
+  if (row) return choose(+row.dataset.i, e.shiftKey, e.ctrlKey || e.metaKey)
+  if (main.contains(e.target)) {
+    selected.clear();
+    update()
+  }
+}
+main.ondblclick = e => {
+  const row = e.target.closest('[data-i]')
+  if (row) openItem(items[row.dataset.i])
+}
+search.oninput = () => {
+  if (!data) return
+  if (tab.deep && !search.value) return action('cancelSearch')
+  tab.filter = search.value
+  selected.clear();
+  anchor = null
+  showFiles()
+  main.scrollTop = 0
+}
+search.onkeydown = e => {
+  if (e.key === 'Enter') {
+    load(tab.path, search.value.trim(), 'go')
+    search.blur()
+  }
+  if (e.key === 'Escape') {
+    action('cancelSearch');
+    search.blur()
+  }
+}
+document.onkeydown = e => {
+  if (dialog.open) return
+  if (!menu.hidden && e.key === 'Escape') {
+    menu.hidden = true;
+    menuFile = null;
+    return
+  }
+  const cmd = e.metaKey || e.ctrlKey
+  if (e.code === 'F11' || (e.ctrlKey && e.metaKey && e.code === 'KeyF')) {
+    e.preventDefault()
+    if (!e.repeat) frame('max')
+    return
+  }
+  if (e.key === 'Escape' && fullscreen && !e.defaultPrevented && !e.target.closest('input')) {
+    e.preventDefault()
+    return frame('exitFullscreen')
+  }
+  if (e.metaKey && e.code === 'KeyQ') {
+    e.preventDefault();
+    return frame('close')
+  }
+  if (!data) return
+  if (cmd && e.code === 'KeyL') {
+    e.preventDefault();
+    return editAddress()
+  }
+  if (cmd && e.code === 'KeyF') {
+    e.preventDefault();
+    search.focus();
+    search.select();
+    return
+  }
+  if (e.target.closest('input')) return
+  if (e.key === 'Enter' && e.target.closest('button')) return
+  const shortcut = cmd ? ({
+      KeyA: 'all',
+      KeyC: 'copy',
+      KeyX: 'cut',
+      KeyV: 'paste',
+      KeyT: 'newtab',
+      KeyW: 'closeTab',
+      KeyR: 'refresh',
+      KeyN: e.shiftKey ? 'folder' : null,
+      Backspace: 'trash'
+    })[e.code] :
+    e.altKey ? ({
+      ArrowLeft: 'back',
+      ArrowRight: 'forward',
+      ArrowUp: 'up',
+      KeyP: 'details'
+    })[e.code] :
+    ({
+      F2: 'rename',
+      F5: 'refresh',
+      Enter: 'open',
+      Delete: 'trash',
+      Backspace: 'up'
+    })[e.code]
+  if (shortcut) {
+    e.preventDefault();
+    return action(shortcut)
+  }
+  if (cmd && e.code === 'Tab') {
+    e.preventDefault();
+    return switchTab(tabs[(tabs.indexOf(tab) + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length])
+  }
+  if (e.key === 'Escape') {
+    selected.clear();
+    update();
+    if (tab.deep || tab.filter) action('cancelSearch')
+  }
+  if (e.key.startsWith('Arrow') && items.length) {
+    e.preventDefault()
+    let idx = items.findIndex(f => selected.has(f.path))
+    if (idx < 0) idx = 0
+    else {
+      const el = main.querySelector('[data-i="' + idx + '"]')
+      const cols = el.closest('.tiles') ? getComputedStyle(el.parentElement).gridTemplateColumns.split(' ')
+        .length : 1
+      idx = Math.max(0, Math.min(items.length - 1, idx + ({
+        ArrowUp: -cols,
+        ArrowDown: cols,
+        ArrowLeft: -1,
+        ArrowRight: 1
+      })[e.key]))
+    }
+    choose(idx, e.shiftKey)
+    main.querySelector('[data-i="' + idx + '"]').scrollIntoView({
+      block: 'nearest'
+    })
+  }
+}
+$('#plus').innerHTML = btn('newtab', 'plus', 'Новая вкладка (Ctrl+T)', '', '', 16)
+let fullscreen = false
+window.showFullscreen = active => {
+  fullscreen = active
+  if (!window.customFrame) return
+  $('#frame').innerHTML = btn('min', 'min', 'Свернуть', '', '', 15) +
+    btn('max', active ? 'restore' : 'max', active ? 'Выйти из полноэкранного режима' : 'На весь экран', '', '', 14) +
+    btn('close', 'close', 'Закрыть', '', '', 16)
+}
+window.showFullscreen(false)
+$('#searchBox').insertAdjacentHTML('beforeend', icon('search', 17))
+newTab(window.startPath || '@home')

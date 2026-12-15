@@ -1,0 +1,140 @@
+use crate::{
+    actions::{self, Request},
+    catalog::{self, Settings},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "file-exp-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn req(op: &str, path: &Path, name: &str) -> Request {
+    Request {
+        op: op.into(),
+        path: path.to_str().unwrap().into(),
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn rejects_empty_and_escaping_names() {
+    let sandbox = Sandbox::new();
+    let mut settings = Settings::default();
+    for invalid in ["", " ", "..", ".", "../other", "x/y", "x\\y", "a\0b"] {
+        assert!(actions::apply(&mut settings, req("new", &sandbox.0, invalid)).is_err());
+    }
+}
+
+#[test]
+fn create_and_rename_never_replace_files() {
+    let sandbox = Sandbox::new();
+    let mut s = Settings::default();
+    let file = sandbox.0.join("новый.txt");
+    let existing = sandbox.0.join("старый.txt");
+    fs::write(&existing, "ценные данные").unwrap();
+    actions::apply(&mut s, req("new", &sandbox.0, "новый.txt")).unwrap();
+    assert!(actions::apply(&mut s, req("new", &sandbox.0, "старый.txt")).is_err());
+    assert!(actions::apply(&mut s, req("rename", &file, "старый.txt")).is_err());
+    assert!(file.exists());
+    assert_eq!(fs::read_to_string(existing).unwrap(), "ценные данные");
+}
+
+#[test]
+fn moving_folder_updates_pins_and_favorites() {
+    let sandbox = Sandbox::new();
+    let src = sandbox.0.join("folder");
+    let dst = sandbox.0.join("target");
+    let mut s = Settings::default();
+    for name in ["folder", "target"] {
+        let mut r = req("new", &sandbox.0, name);
+        r.flag = true;
+        actions::apply(&mut s, r).unwrap();
+    }
+    fs::write(src.join("file"), "test").unwrap();
+    s.pins.push(src.clone());
+    s.stars.push(src.join("file"));
+    let mut r = req("paste", &dst, "");
+    r.flag = true;
+    r.paths.push(src.clone());
+    actions::apply(&mut s, r).unwrap();
+    assert!(!src.exists());
+    assert_eq!(s.pins.last(), Some(&dst.join("folder")));
+    assert_eq!(s.stars[0], dst.join("folder/file"));
+    assert_eq!(fs::read_to_string(&s.stars[0]).unwrap(), "test");
+}
+
+#[test]
+fn copy_tree_preserves_data_and_refuses_cycles() {
+    let sandbox = Sandbox::new();
+    let src = sandbox.0.join("docs");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("sub/a.txt"), "abc").unwrap();
+    let mut s = Settings::default();
+    let mut r = req("paste", &src.join("sub"), "");
+    r.paths.push(src.clone());
+    assert!(actions::apply(&mut s, r).is_err());
+    for name in ["docs — копия", "docs — копия (2)"] {
+        let mut r = req("paste", &sandbox.0, "");
+        r.paths.push(src.clone());
+        actions::apply(&mut s, r).unwrap();
+        assert_eq!(
+            fs::read_to_string(sandbox.0.join(name).join("sub/a.txt")).unwrap(),
+            "abc"
+        );
+    }
+}
+
+#[test]
+fn recursive_search_respects_hidden_and_links() {
+    let sandbox = Sandbox::new();
+    let root = &sandbox.0;
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/Обзор.txt"), "Пример").unwrap();
+    fs::write(root.join(".обзор"), "").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root, root.join("sub/loop")).unwrap();
+    let mut s = Settings::default();
+    for expected in [1, 2] {
+        let v = catalog::list(&s, root.to_str().unwrap(), "ОБЗОР").unwrap();
+        assert_eq!(v["items"].as_array().unwrap().len(), expected);
+        assert_eq!(v["limit"], false);
+        s.hidden = true;
+    }
+}
+
+#[test]
+fn previews_images_and_text() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.0.join("preview.txt");
+    fs::write(&file, "Привет").unwrap();
+    assert_eq!(actions::preview(&req("text", &file, "")).unwrap(), "Привет");
+    let img = sandbox.0.join("image.png");
+    image::RgbImage::new(40, 20).save(&img).unwrap();
+    assert!(
+        actions::preview(&req("thumb", &img, ""))
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+}

@@ -1,0 +1,375 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashSet, VecDeque},
+    fs, io,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn places() -> Vec<(PathBuf, &'static str, &'static str)> {
+    [
+        (dirs::desktop_dir(), "Рабочий стол", "desktop"),
+        (dirs::download_dir(), "Загрузки", "download"),
+        (dirs::document_dir(), "Документы", "document"),
+        (dirs::picture_dir(), "Изображения", "picture"),
+        (dirs::audio_dir(), "Музыка", "music"),
+        (dirs::video_dir(), "Видео", "video"),
+    ]
+    .into_iter()
+    .filter_map(|(p, name, icon)| Some((p?, name, icon)))
+    .collect()
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub pins: Vec<PathBuf>,
+    pub stars: Vec<PathBuf>,
+    pub recent: Vec<PathBuf>,
+    pub hidden: bool,
+    pub compact: bool,
+    pub dark: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            pins: places()
+                .into_iter()
+                .map(|p| p.0)
+                .filter(|p| p.is_dir())
+                .collect(),
+            stars: vec![],
+            recent: vec![],
+            hidden: false,
+            compact: false,
+            dark: false,
+        }
+    }
+}
+
+impl Settings {
+    fn file() -> Result<PathBuf> {
+        Ok(dirs::config_dir()
+            .ok_or("Недоступен каталог настроек")?
+            .join("FileExp")
+            .join("settings.json"))
+    }
+
+    pub fn load() -> Self {
+        Self::file()
+            .ok()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let file = Self::file()?;
+        fs::create_dir_all(file.parent().unwrap())?;
+        let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(temp, file)?;
+        Ok(())
+    }
+
+    pub fn remap(&mut self, old: &Path, new: Option<&Path>) {
+        for list in [&mut self.pins, &mut self.stars, &mut self.recent] {
+            list.retain_mut(|p| {
+                if let Ok(rest) = p.strip_prefix(old) {
+                    let Some(dest) = new else { return false };
+                    *p = if rest.as_os_str().is_empty() {
+                        dest.to_owned()
+                    } else {
+                        dest.join(rest)
+                    };
+                }
+                true
+            });
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Entry {
+    path: PathBuf,
+    parent: Option<PathBuf>,
+    name: String,
+    dir: bool,
+    link: bool,
+    ext: String,
+    size: u64,
+    modified: u64,
+    icon: &'static str,
+}
+
+fn entry(path: PathBuf, known: &[(PathBuf, &'static str, &'static str)]) -> Option<Entry> {
+    let name = path.file_name()?.to_str()?.to_owned();
+    let meta = path.symlink_metadata().ok()?;
+    let link = meta.is_symlink();
+    let dir = meta.is_dir() || (link && path.is_dir());
+    let ext = if dir {
+        String::new()
+    } else {
+        path.extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    let icon = if dir {
+        known.iter().find(|p| p.0 == path).map_or("folder", |p| p.2)
+    } else {
+        match ext.as_str() {
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" => "image",
+            "heic" | "svg" | "tiff" | "avif" => "photo",
+            "mp4" | "m4v" | "mov" | "mkv" | "avi" | "webm" => "film",
+            "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" => "audio",
+            "doc" | "docx" | "odt" | "rtf" | "pages" => "word",
+            "xlsx" | "xls" | "ods" | "csv" | "numbers" => "sheet",
+            "pptx" | "ppt" | "key" => "slides",
+            "zip" | "tar" | "rar" | "7z" | "gz" | "xz" | "bz2" => "zip",
+            "pdf" => "pdf",
+            "dmg" | "iso" | "pkg" | "exe" | "msi" => "package",
+            "rs" | "toml" | "html" | "js" | "css" | "sh" | "py" | "ts" | "json" | "xml" | "cpp"
+            | "h" | "go" | "yaml" => "code",
+            "txt" | "md" | "log" => "text",
+            _ if name == "Makefile" => "code",
+            _ => "file",
+        }
+    };
+    Some(Entry {
+        parent: path.parent().map(Path::to_owned),
+        path,
+        name,
+        dir,
+        link,
+        ext,
+        icon,
+        size: if dir { 0 } else { meta.len() },
+        modified: meta
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    })
+}
+
+pub fn resolve(s: &str) -> Result<PathBuf> {
+    let s = s.trim_matches('"');
+    let path = if s == "~" || s.starts_with("~/") {
+        dirs::home_dir()
+            .ok_or("Нет домашней папки")?
+            .join(s.get(2..).unwrap_or(""))
+    } else {
+        PathBuf::from(s)
+    };
+    if !path.is_absolute() {
+        return Err("Введите полный путь к папке".into());
+    }
+    Ok(std::path::absolute(path)?)
+}
+
+fn volumes(home: &Path) -> Vec<Value> {
+    #[cfg(windows)]
+    let roots = ('A'..='Z')
+        .map(|c| PathBuf::from(format!("{c}:\\")))
+        .filter(|p| p.is_dir())
+        .collect::<Vec<_>>();
+    #[cfg(not(windows))]
+    let roots = {
+        let mut roots = vec![PathBuf::from("/")];
+        let base = if cfg!(target_os = "macos") {
+            "/Volumes"
+        } else {
+            "/mnt"
+        };
+        for f in fs::read_dir(base).into_iter().flatten().flatten() {
+            if f.path().is_dir() && !f.path().is_symlink() {
+                roots.push(f.path());
+            }
+        }
+        roots
+    };
+    roots
+        .into_iter()
+        .map(|root| {
+            let target = if root == Path::new("/") { home } else { &root };
+            let name = if root == Path::new("/") {
+                if cfg!(target_os = "macos") {
+                    "Macintosh HD".into()
+                } else {
+                    "Файловая система".into()
+                }
+            } else {
+                root.file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy()
+            };
+            json!({"path":root,"name":name,"dir":true,"icon":"drive",
+               "free":fs2::available_space(target).ok(),"total":fs2::total_space(target).ok()})
+        })
+        .collect()
+}
+
+// Breadth first, without descending into aliases or traversing a symlink cycle.
+fn walk(
+    roots: Vec<PathBuf>,
+    deep: bool,
+    hidden: bool,
+    query: &str,
+    images: bool,
+) -> Result<(Vec<Entry>, bool, usize)> {
+    let known = places();
+    let mut queue = VecDeque::from(roots);
+    let mut visited = HashSet::new();
+    let mut result = vec![];
+    let mut count = 0;
+    let mut skipped = 0;
+    let strict = queue.len() == 1;
+    while let Some(dir) = queue.pop_front() {
+        if !visited.insert(dir.clone()) {
+            continue;
+        }
+        let children = match fs::read_dir(dir) {
+            Ok(items) => items,
+            Err(e) if strict && visited.len() == 1 => return Err(e.into()),
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        for item in children {
+            let Ok(item) = item else {
+                skipped += 1;
+                continue;
+            };
+            let name = item.file_name();
+            if !hidden && name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            #[cfg(windows)]
+            if !hidden {
+                use std::os::windows::fs::MetadataExt;
+                if item.metadata().is_ok_and(|m| m.file_attributes() & 2 != 0) {
+                    continue;
+                }
+            }
+            count += 1;
+            if deep && (count > 100_000 || result.len() >= 2000) {
+                return Ok((result, true, skipped));
+            }
+            if deep && item.file_type().is_ok_and(|t| t.is_dir()) {
+                queue.push_back(item.path());
+            }
+            if !query.is_empty() && !name.to_string_lossy().to_lowercase().contains(query) {
+                continue;
+            }
+            let Some(e) = entry(item.path(), &known) else {
+                skipped += 1;
+                continue;
+            };
+            if !images || e.icon == "image" {
+                result.push(e);
+            }
+        }
+    }
+    Ok((result, false, skipped))
+}
+
+pub fn list(s: &Settings, location: &str, search: &str) -> Result<Value> {
+    let known = places();
+    let home = dirs::home_dir().ok_or("Нет домашней папки")?;
+    let query = search.trim().to_lowercase();
+    let mut crumbs = vec![];
+    let mut path = location.to_owned();
+    let mut parent = None;
+    let (mut items, limit, skipped) = match location {
+        "@home" if query.is_empty() => {
+            let mut recent = s
+                .recent
+                .iter()
+                .filter_map(|p| entry(p.clone(), &known))
+                .collect::<Vec<_>>();
+            let mut files = walk(s.pins.clone(), false, s.hidden, "", false)
+                .unwrap_or_default()
+                .0;
+            files.retain(|e| !e.dir && !s.recent.contains(&e.path));
+            files.sort_by_key(|e| std::cmp::Reverse(e.modified));
+            recent.extend(files);
+            recent.truncate(30);
+            (recent, false, 0)
+        }
+        "@home" => walk(s.pins.clone(), true, s.hidden, &query, false)?,
+        "@stars" => (
+            s.stars
+                .iter()
+                .filter_map(|p| entry(p.clone(), &known))
+                .filter(|e| e.name.to_lowercase().contains(&query))
+                .collect(),
+            false,
+            0,
+        ),
+        "@gallery" => {
+            let roots = [
+                dirs::picture_dir(),
+                dirs::download_dir(),
+                dirs::desktop_dir(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|p| p.is_dir())
+            .collect();
+            walk(roots, true, s.hidden, &query, true)?
+        }
+        "@pc" if query.is_empty() => (vec![], false, 0),
+        "@pc" => walk(vec![home.clone()], true, s.hidden, &query, false)?,
+        _ => {
+            let dir = resolve(location)?;
+            path = dir.to_string_lossy().into_owned();
+            parent = dir.parent().map(Path::to_owned);
+            crumbs = dir
+                .ancestors()
+                .map(|p| {
+                    json!({"path":p,
+                "name":p.file_name().unwrap_or(p.as_os_str()).to_string_lossy()})
+                })
+                .collect();
+            crumbs.reverse();
+            walk(vec![dir], !query.is_empty(), s.hidden, &query, false)?
+        }
+    };
+    if location == "@gallery" {
+        items.sort_by_key(|e| std::cmp::Reverse(e.modified));
+    }
+    let places = known
+        .iter()
+        .map(|(p, n, i)| json!({"path":p,"name":n,"icon":i,"dir":true}))
+        .collect::<Vec<_>>();
+    let pins = s.pins.iter().map(|p| places.iter().find(|v|v["path"]==p.to_string_lossy().as_ref())
+        .cloned().unwrap_or_else(||json!({"path":p,"name":p.file_name().unwrap_or(p.as_os_str()).to_string_lossy(),"icon":"folder","dir":true})))
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"path":path,"parent":parent,"items":items,"home":home,"crumbs":crumbs,
+              "pins":pins,"places":places,"drives":volumes(&home),"settings":s,"limit":limit,"skipped":skipped}),
+    )
+}
+
+pub fn friendly(e: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(e) = e.downcast_ref::<io::Error>() {
+        return match e.kind() {
+            io::ErrorKind::AlreadyExists => "Такое имя уже занято. Выберите другое.".into(),
+            io::ErrorKind::NotFound => "Файл или папка не найдены.".into(),
+            io::ErrorKind::PermissionDenied => "Доступ запрещён. Проверьте права на папку.".into(),
+            io::ErrorKind::NotADirectory => "Указанный путь не является папкой.".into(),
+            io::ErrorKind::CrossesDevices => {
+                "Перемещение между дисками недоступно. Используйте копирование.".into()
+            }
+            _ => e.to_string(),
+        };
+    }
+    e.to_string()
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>file-exp</string>
+<key>CFBundleDisplayName</key><string>Проводник</string>
+<key>CFBundleName</key><string>Проводник</string>
+<key>CFBundleIdentifier</key><string>local.fileexp.explorer</string>
+<key>CFBundleIconFile</key><string>Explorer.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSDownloadsFolderUsageDescription</key><string>Для просмотра файлов в Загрузках и на главной странице.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Для просмотра файлов на Рабочем столе и на главной странице.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Для просмотра файлов в Документах и на главной странице.</string>
+</dict></plist>

@@ -1,0 +1,23 @@
+[package]
+name = "file-exp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tao = "0.38"
+wry = "0.58"
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+trash = "5"
+open = "5"
+fs2 = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The macOS packaging step strips the finished executable using the system tools.
+[profile.release.package.file-exp]
+strip = "none"
