@@ -793,6 +793,24 @@ dt {
   margin: 13px 0 4px
 }
 
+.path-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 0 2px
+}
+
+.path-label button {
+  height: 28px;
+  padding: 0 6px;
+  gap: 5px;
+  color: var(--blue)
+}
+
+#detailPath {
+  white-space: pre-wrap
+}
+
 dd {
   margin: 0;
   overflow-wrap: anywhere;

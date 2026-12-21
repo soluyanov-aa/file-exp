@@ -198,6 +198,24 @@ fn sidebar_default_and_saved_preference_are_compatible() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn copy_path_writes_plain_text_and_skips_virtual_locations() {
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::ns_string;
+
+    let clipboard = NSPasteboard::pasteboardWithUniqueName();
+    let path = "/Документы/Папка & '1'/Файл \"2\".txt";
+    crate::macos::copy_path(path, &clipboard).unwrap();
+    for invalid in ["", "@home", "relative"] {
+        assert!(crate::macos::copy_path(invalid, &clipboard).is_err());
+    }
+    let text = clipboard.stringForType(ns_string!("public.utf8-plain-text"));
+    // SAFETY: releaseGlobally takes no arguments and only releases this private pasteboard.
+    unsafe { let _: () = objc2::msg_send![&*clipboard, releaseGlobally]; }
+    assert_eq!(text.unwrap().to_string(), path);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn terminal_rejects_files_and_missing_folders() {
     let sandbox = Sandbox::new();
     let file = sandbox.0.join("тест с пробелами.txt");

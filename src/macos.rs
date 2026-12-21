@@ -1,10 +1,25 @@
 use crate::catalog::Result;
 use base64::prelude::*;
-use objc2::{AnyThread, MainThreadMarker, available, rc::autoreleasepool};
-use objc2_app_kit::{NSImage, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSWorkspace};
+use objc2::{AnyThread, MainThreadMarker, available, rc::autoreleasepool, runtime::ProtocolObject};
+use objc2_app_kit::{
+    NSImage, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSWorkspace,
+};
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL, ns_string};
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
+
+pub fn copy_path(path: &str, clipboard: &NSPasteboard) -> Result<Value> {
+    if !Path::new(path).is_absolute() {
+        return Err("Нет пути для копирования.".into());
+    }
+    let text = NSString::from_str(path);
+    let items = NSArray::from_slice(&[ProtocolObject::from_ref(&*text)]);
+    clipboard.clearContents();
+    if !clipboard.writeObjects(&items) {
+        return Err("Не удалось скопировать путь.".into());
+    }
+    Ok(Value::Null)
+}
 
 fn check_file(file: &Path) -> Result<()> {
     if !file.is_absolute() || !file.metadata()?.is_file() {

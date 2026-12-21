@@ -565,23 +565,27 @@ function showDetails(f = one()) {
   pane.hidden = !details
   if (!details) return
   const many = selected.size > 1
+  const path = f?.path ?? tab.path
+  const pathRow = virtual(path) ? '' :
+    `<dt class="path-label">${many ? 'Текущая папка' : 'Путь'}
+      ${btn('copyPath', 'copy', 'Копировать путь', 'Копировать', '', 15)}
+    </dt><dd id="detailPath"></dd>`
   const pairs = f ? [
     ['Тип', kind(f)],
     ['Размер', f.sizeError || sizeText(f)],
     ['Содержимое', f.stats && `Файлов: ${f.stats.files} · Папок: ${f.stats.folders}`],
     ['Неполный подсчёт', f.stats?.skipped && 'Пропущено: ' + f.stats.skipped],
-    ['Расположение', f.parent],
     ['Дата изменения', date(f.modified)],
     ['Свободно', f.free && bytes(f.free)]
   ] : [
-    ['Элементов', selected.size || items.length],
-    ['Путь', !virtual(tab.path) && tab.path]
+    ['Элементов', selected.size || items.length]
   ]
   pane.innerHTML = '<div class="bar">Сведения' + btn('details', 'close', 'Закрыть', '', '', 14) +
     '</div><div class="preview">' + (f ? fileIcon(f, 120) : glyph(many ? 'folder' : placeIcon(tab.path),
     106)) + '</div><h3>' + esc(f?.name || (many ? 'Выбрано: ' + selected.size : label(tab.path))) +
-    '</h3><dl>' + pairs.filter(x => x[1]).map(([k, v]) => '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>').join(
-      '') + '</dl>'
+    '</h3><dl>' + pathRow + pairs.filter(x => x[1]).map(([k, v]) =>
+      '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>'
+  if (pathRow) $('#detailPath').textContent = path
   if (f && ['image', 'text', 'code'].includes(f.icon)) {
     const box = pane.querySelector('.preview'),
       image = f.icon === 'image'

@@ -157,6 +157,11 @@ fn main() -> wry::Result<()> {
                 }
                 #[cfg(target_os = "macos")]
                 "chooseApplication" => respond(&proxy, r.id, macos::choose_application()),
+                #[cfg(target_os = "macos")]
+                "copyPath" => {
+                    let clipboard = objc2_app_kit::NSPasteboard::generalPasteboard();
+                    respond(&proxy, r.id, macos::copy_path(&r.path, &clipboard));
+                }
                 "folderSize" => {
                     latest.store(r.id, Ordering::Relaxed);
                     let _ = measure.send(r);

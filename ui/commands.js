@@ -176,6 +176,17 @@ async function action(a, e) {
       return openWith(f)
     case 'terminal':
       return request('terminal', { path: f?.path ?? tab.path })
+    case 'copyPath': {
+      const path = $('#detailPath').textContent
+      try {
+        if (window.platform === 'macos') await request('copyPath', { path })
+        else await navigator.clipboard.writeText(path)
+        toast('Путь скопирован')
+      } catch {
+        toast('Не удалось скопировать путь')
+      }
+      break
+    }
     case 'openTab':
       return openItem(f, true)
     case 'location':
