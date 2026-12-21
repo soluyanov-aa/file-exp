@@ -887,6 +887,32 @@ dialog::backdrop {
   background: #101b3438
 }
 
+.apps {
+  margin-top: 12px;
+  padding: 5px;
+  max-height: 45vh;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px
+}
+
+.apps button {
+  display: flex;
+  justify-content: start;
+  width: 100%;
+  height: 40px
+}
+
+.apps svg {
+  color: var(--blue)
+}
+
+.apps small {
+  margin-left: auto;
+  color: var(--muted)
+}
+
 .actions {
   display: flex;
   justify-content: end;

@@ -195,3 +195,40 @@ fn sidebar_default_and_saved_preference_are_compatible() {
     let restored: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
     assert!(restored.sidebar_collapsed && restored.dark);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn terminal_rejects_files_and_missing_folders() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.0.join("тест с пробелами.txt");
+    fs::write(&file, "test").unwrap();
+    assert!(crate::macos::terminal(&file).is_err());
+    assert!(crate::macos::terminal(&sandbox.0.join("missing")).is_err());
+    assert!(crate::macos::terminal(Path::new(".")).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn open_with_rejects_invalid_targets_without_changing_recent() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.0.join("текст '1' & 2.txt");
+    fs::write(&file, "test").unwrap();
+    let mut s = Settings::default();
+    s.recent.push(sandbox.0.join("existing.txt"));
+    let before = s.recent.clone();
+    for r in [
+        req("openWith", &file, "relative.app"),
+        req("openWith", &file, sandbox.0.to_str().unwrap()),
+        req("openWith", &file, "/missing.app"),
+        req("openWith", &sandbox.0, "/System/Applications/TextEdit.app"),
+    ] {
+        assert!(actions::apply(&mut s, r).is_err());
+        assert_eq!(s.recent, before);
+    }
+    assert!(crate::macos::applications(&sandbox.0).is_err());
+    let apps = crate::macos::applications(&file).unwrap();
+    for app in apps.as_array().unwrap() {
+        assert!(Path::new(app["path"].as_str().unwrap()).is_absolute());
+        assert!(!app["name"].as_str().unwrap().is_empty());
+    }
+}

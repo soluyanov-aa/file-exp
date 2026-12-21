@@ -54,14 +54,45 @@ async function mutate(op, args, success = '') {
   }
 }
 
+async function openFile(f, app = '') {
+  await request(app ? 'openWith' : 'open', { path: f.path, name: app })
+  if (tab.path === '@home' && !tab.deep) load()
+}
+
+async function openWith(f) {
+  dialog.innerHTML = `<form method="dialog">
+    <h2>Открыть с помощью</h2>
+    <div class="clip" title="${esc(f.path)}">${esc(f.name)}</div>
+    <div class="apps">Поиск программ…</div>
+    <div class="actions"><button value="other">Другая программа…</button>
+      <button value="cancel" autofocus>Отмена</button></div></form>`
+  const list = dialog.querySelector('.apps')
+  dialog.returnValue = ''
+  dialog.showModal()
+  let apps = []
+  dialog.onclose = async () => {
+    const choice = dialog.returnValue
+    const app = choice === 'other' ? await request('chooseApplication') : apps[choice]?.path
+    if (app) await openFile(f, app)
+  }
+  try {
+    apps = await request('applications', { path: f.path })
+    if (!list.isConnected || !dialog.open) return
+    list.innerHTML = apps.map((app, index) =>
+      `<button value="${index}" title="${esc(app.path)}">
+        ${app.icon ? `<img width="24" height="24" alt="" src="data:image/tiff;base64,${app.icon}">` : icon('application', 24)}
+        <span class="clip">${esc(app.name)}</span>${app.isDefault ? '<small>По умолчанию</small>' : ''}
+      </button>`).join('') || 'Выберите программу вручную.'
+    list.querySelector('button')?.focus()
+  } catch (error) {
+    list.textContent = error.message
+  }
+}
+
 function openItem(f, extra = false) {
   if (!f) return
   if (f.dir) return extra ? newTab(f.path) : go(f.path)
-  request('open', {
-    path: f.path
-  }).then(() => {
-    if (tab.path === '@home') load()
-  })
+  return openFile(f)
 }
 
 function choose(index, shift = false, toggle = false) {
@@ -88,7 +119,11 @@ function context(e, f) {
   const star = has && data.settings.stars.includes(f.path)
   popup(e, [
     has && only && option('open', 'open', 'Открыть', 'Enter'),
+    window.platform === 'macos' && has && !f.dir && only &&
+      option('openWith', 'application', 'Открыть с помощью…'),
     f?.dir && only && option('openTab', 'plus', 'Открыть в новой вкладке'),
+    window.platform === 'macos' && only && (has ? f.dir : normal()) &&
+      option('terminal', 'terminal', 'Открыть в Терминале'),
     measurable(f) && only && option('folderSize', 'details', 'Размер папки'),
     has && only && f.parent && option('location', 'folder', 'Открыть расположение'),
     has && '<hr>',
@@ -137,6 +172,10 @@ async function action(a, e) {
       return load(tab.path, tab.deep, 'refresh', [...selected])
     case 'open':
       return openItem(f)
+    case 'openWith':
+      return openWith(f)
+    case 'terminal':
+      return request('terminal', { path: f?.path ?? tab.path })
     case 'openTab':
       return openItem(f, true)
     case 'location':

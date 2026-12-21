@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod actions;
 mod catalog;
+#[cfg(target_os = "macos")]
+mod macos;
 
 use actions::Request;
 use catalog::Settings;
@@ -86,11 +88,16 @@ fn main() -> wry::Result<()> {
                 loop {
                     let next = tasks.lock().unwrap().recv();
                     let Ok(req) = next else { break };
-                    let result = if req.op == "list" {
-                        let snapshot = settings.lock().unwrap().clone();
-                        catalog::list(&snapshot, &req.path, &req.name)
-                    } else {
-                        actions::preview(&req)
+                    let result = match req.op.as_str() {
+                        "list" => {
+                            let snapshot = settings.lock().unwrap().clone();
+                            catalog::list(&snapshot, &req.path, &req.name)
+                        }
+                        #[cfg(target_os = "macos")]
+                        "applications" => macos::applications(req.path.as_ref()),
+                        #[cfg(target_os = "macos")]
+                        "terminal" => macos::terminal(req.path.as_ref()),
+                        _ => actions::preview(&req),
                     };
                     respond(&proxy, req.id, result);
                 }
@@ -126,9 +133,9 @@ fn main() -> wry::Result<()> {
         );
     let web = wry::WebViewBuilder::new()
         .with_initialization_script(format!(
-            "window.startPath={};window.customFrame={};",
+            "window.startPath={};window.platform='{}';window.customFrame=window.platform==='macos';",
             json!(initial),
-            cfg!(target_os = "macos")
+            std::env::consts::OS
         ))
         .with_html(html)
         .with_navigation_handler(|url| url == "about:blank")
@@ -144,6 +151,12 @@ fn main() -> wry::Result<()> {
                 "list" => {
                     let _ = scan.send(r);
                 }
+                #[cfg(target_os = "macos")]
+                "applications" | "terminal" => {
+                    let _ = scan.send(r);
+                }
+                #[cfg(target_os = "macos")]
+                "chooseApplication" => respond(&proxy, r.id, macos::choose_application()),
                 "folderSize" => {
                     latest.store(r.id, Ordering::Relaxed);
                     let _ = measure.send(r);

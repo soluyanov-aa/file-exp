@@ -171,6 +171,12 @@ pub fn preview(req: &Request) -> Result<Value> {
     )))
 }
 
+fn record_open(s: &mut Settings, file: PathBuf) {
+    s.recent.retain(|p| p != &file);
+    s.recent.insert(0, file);
+    s.recent.truncate(30);
+}
+
 pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
     let mut changed = vec![];
     match r.op.as_str() {
@@ -178,10 +184,14 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
             let file = resolve(&r.path)?;
             open::that(&file)?;
             if file.is_file() {
-                s.recent.retain(|p| p != &file);
-                s.recent.insert(0, file);
-                s.recent.truncate(30);
+                record_open(s, file);
             }
+        }
+        #[cfg(target_os = "macos")]
+        "openWith" => {
+            let file = PathBuf::from(r.path);
+            crate::macos::open_with(&file, r.name.as_ref())?;
+            record_open(s, file);
         }
         "pin" | "star" => {
             let path = resolve(&r.path)?;
