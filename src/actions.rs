@@ -198,6 +198,7 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
         "hidden" => s.hidden = r.flag,
         "dark" => s.dark = r.flag,
         "compact" => s.compact = r.flag,
+        "sidebar" => s.sidebar_collapsed = r.flag,
         "new" => {
             let dest = child(&resolve(&r.path)?, &r.name)?;
             if r.flag {

@@ -32,6 +32,7 @@ pub struct Settings {
     pub hidden: bool,
     pub compact: bool,
     pub dark: bool,
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for Settings {
@@ -47,6 +48,7 @@ impl Default for Settings {
             hidden: false,
             compact: false,
             dark: false,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -101,7 +103,7 @@ struct Entry {
     dir: bool,
     link: bool,
     ext: String,
-    size: u64,
+    size: Option<u64>,
     modified: u64,
     icon: &'static str,
 }
@@ -148,7 +150,7 @@ fn entry(path: PathBuf, known: &[(PathBuf, &'static str, &'static str)]) -> Opti
         link,
         ext,
         icon,
-        size: if dir { 0 } else { meta.len() },
+        size: (!dir).then(|| meta.len()),
         modified: meta
             .modified()
             .ok()?
@@ -156,6 +158,55 @@ fn entry(path: PathBuf, known: &[(PathBuf, &'static str, &'static str)]) -> Opti
             .unwrap_or_default()
             .as_secs(),
     })
+}
+
+// Sum logical file lengths, including hidden files. Search filters and search
+// result limits do not apply here. Never descend through directory symlinks.
+pub fn folder_size(path: &Path, cancelled: impl Fn() -> bool) -> Result<Value> {
+    if !path.is_absolute() || path.parent().is_none() {
+        return Err("Выберите папку, а не весь диск.".into());
+    }
+    if !path.symlink_metadata()?.is_dir() {
+        return Err("Размер доступен для обычных папок.".into());
+    }
+    let mut pending = vec![path.to_owned()];
+    let (mut size, mut files, mut folders, mut skipped) = (0_u64, 0_u64, 0_u64, 0_u64);
+    while let Some(dir) = pending.pop() {
+        if cancelled() {
+            return Ok(Value::Null);
+        }
+        let children = match fs::read_dir(&dir) {
+            Ok(children) => children,
+            Err(error) if dir == path => return Err(error.into()),
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        for item in children {
+            if cancelled() {
+                return Ok(Value::Null);
+            }
+            let Ok(entry) = item else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                skipped += 1;
+                continue;
+            };
+            if meta.is_dir() {
+                folders += 1;
+                pending.push(entry.path());
+            } else if meta.is_file() {
+                size = size
+                    .checked_add(meta.len())
+                    .ok_or("Слишком большой размер папки.")?;
+                files += 1;
+            }
+        }
+    }
+    Ok(json!({"size":size,"files":files,"folders":folders,"skipped":skipped}))
 }
 
 pub fn resolve(s: &str) -> Result<PathBuf> {

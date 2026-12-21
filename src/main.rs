@@ -5,7 +5,11 @@ mod catalog;
 use actions::Request;
 use catalog::Settings;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -58,6 +62,22 @@ fn main() -> wry::Result<()> {
     let (tx, rx) = mpsc::channel::<Request>();
     let (scan, scans) = mpsc::channel::<Request>();
     let (thumb, thumbs) = mpsc::channel::<Request>();
+    // Keep at most one recursive size scan active, independent of navigation.
+    let (measure, measures) = mpsc::channel::<Request>();
+    let latest = Arc::new(AtomicU64::new(0));
+    let active = latest.clone();
+    let size_events = proxy.clone();
+    std::thread::spawn(move || {
+        for req in measures {
+            let cancelled = || active.load(Ordering::Relaxed) != req.id;
+            let result = if cancelled() {
+                Ok(Value::Null)
+            } else {
+                catalog::folder_size(req.path.as_ref(), cancelled)
+            };
+            respond(&size_events, req.id, result);
+        }
+    });
     for receiver in [scans, thumbs] {
         let tasks = Arc::new(Mutex::new(receiver));
         for _ in 0..2 {
@@ -124,6 +144,11 @@ fn main() -> wry::Result<()> {
                 "list" => {
                     let _ = scan.send(r);
                 }
+                "folderSize" => {
+                    latest.store(r.id, Ordering::Relaxed);
+                    let _ = measure.send(r);
+                }
+                "cancelSize" => latest.store(0, Ordering::Relaxed),
                 "thumb" | "text" => {
                     let _ = thumb.send(r);
                 }

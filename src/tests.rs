@@ -138,3 +138,60 @@ fn previews_images_and_text() {
             .starts_with("data:image/png;base64,")
     );
 }
+
+#[test]
+fn folder_size_includes_nested_and_hidden_files() {
+    let sandbox = Sandbox::new();
+    let dir = &sandbox.0;
+    fs::create_dir_all(dir.join("Фото/2026")).unwrap();
+    fs::write(dir.join(".hidden"), b"abcd").unwrap();
+    fs::write(dir.join("Фото/2026/a.jpg"), vec![1; 2048]).unwrap();
+    fs::write(dir.join("empty"), b"").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir, dir.join("Фото/loop")).unwrap();
+        std::os::unix::fs::symlink(dir.join(".hidden"), dir.join("alias")).unwrap();
+    }
+    let stats = catalog::folder_size(dir, || false).unwrap();
+    assert_eq!(stats, serde_json::json!({"size":2052,"files":3,"folders":2,"skipped":0}));
+}
+
+#[test]
+fn folder_size_distinguishes_empty_missing_and_unmeasured() {
+    let sandbox = Sandbox::new();
+    let dir = sandbox.0.join("empty");
+    fs::create_dir(&dir).unwrap();
+    let contents = catalog::list(&Settings::default(), sandbox.0.to_str().unwrap(), "").unwrap();
+    assert!(contents["items"][0]["size"].is_null());
+    let stats = catalog::folder_size(&dir, || false).unwrap();
+    assert_eq!(stats["size"], 0);
+    assert_eq!(stats["skipped"], 0);
+    assert!(catalog::folder_size(&dir.join("missing"), || false).is_err());
+    #[cfg(unix)]
+    {
+        let link = sandbox.0.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(catalog::folder_size(&link, || false).is_err());
+    }
+}
+
+#[test]
+fn cancelled_folder_size_never_returns_a_partial_total() {
+    let sandbox = Sandbox::new();
+    fs::write(sandbox.0.join("one"), "first").unwrap();
+    fs::write(sandbox.0.join("two"), "second").unwrap();
+    let checks = AtomicUsize::new(0);
+    let result = catalog::folder_size(&sandbox.0, || checks.fetch_add(1, Ordering::Relaxed) >= 2);
+    assert!(result.unwrap().is_null());
+}
+
+#[test]
+fn sidebar_default_and_saved_preference_are_compatible() {
+    let mut settings: Settings = serde_json::from_str(r#"{"dark":true}"#).unwrap();
+    assert!(!settings.sidebar_collapsed);
+    let mut change = req("sidebar", Path::new(""), "");
+    change.flag = true;
+    actions::apply(&mut settings, change).unwrap();
+    let restored: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+    assert!(restored.sidebar_collapsed && restored.dark);
+}

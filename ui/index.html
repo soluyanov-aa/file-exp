@@ -8,13 +8,15 @@
 <body>
 <header id="titlebar"><div id="tabs"></div><div id="plus"></div><div class="space"></div><div id="frame"></div></header>
 <nav>
+<button id="toggleSidebar" data-act="sidebar" aria-controls="sidebar" aria-expanded="true" aria-label="Свернуть область навигации" disabled></button>
 <div id="history"></div>
 <div class="field" id="address"><div id="crumbs"></div><input hidden id="path" spellcheck="false" aria-label="Адрес"></div>
 <div class="field" id="searchBox"><input id="search" type="search" autocomplete="off" spellcheck="false" placeholder="Поиск" aria-label="Поиск"></div>
 </nav>
 <div id="tools"></div>
 <div id="workspace">
-<aside><div id="links"></div><div id="options"></div></aside>
+<aside id="sidebar" aria-label="Область навигации"><div id="links"></div><div id="options"></div></aside>
+<div id="sideHint" role="tooltip" hidden></div>
 <main tabindex="0"><div id="files"></div></main>
 <section id="details" hidden></section>
 </div>

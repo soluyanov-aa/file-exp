@@ -89,6 +89,7 @@ function context(e, f) {
   popup(e, [
     has && only && option('open', 'open', 'Открыть', 'Enter'),
     f?.dir && only && option('openTab', 'plus', 'Открыть в новой вкладке'),
+    measurable(f) && only && option('folderSize', 'details', 'Размер папки'),
     has && only && f.parent && option('location', 'folder', 'Открыть расположение'),
     has && '<hr>',
     canEdit && option('cut', 'cut', 'Вырезать', 'Ctrl+X'),
@@ -133,15 +134,22 @@ async function action(a, e) {
     case 'up':
       return go(tab.deep ? tab.path : data.parent || '@pc')
     case 'refresh':
-      return load()
+      return load(tab.path, tab.deep, 'refresh', [...selected])
     case 'open':
       return openItem(f)
     case 'openTab':
       return openItem(f, true)
     case 'location':
       return load(f.parent, '', 'go', [f.path])
+    case 'folderSize':
+      details = true
+      measureFolder(f)
+      showDetails(f)
+      showTools()
+      break
     case 'details':
       details = !details;
+      if (!details && !one()) stopMeasuring()
       showDetails();
       showTools();
       break
@@ -246,8 +254,10 @@ async function action(a, e) {
       })
     case 'side':
       side = !side;
-      showSide();
+      applySidebar()
       break
+    case 'sidebar':
+      return toggleSidebar()
     case 'grid':
     case 'list':
       tab.view = a;
@@ -376,6 +386,13 @@ document.onkeydown = e => {
     return frame('close')
   }
   if (!data) return
+  if (cmd && e.code === 'KeyB' && !e.shiftKey && !e.altKey) {
+    e.preventDefault()
+    menu.hidden = true
+    menuFile = null
+    if (!e.repeat) toggleSidebar()
+    return
+  }
   if (cmd && e.code === 'KeyL') {
     e.preventDefault();
     return editAddress()

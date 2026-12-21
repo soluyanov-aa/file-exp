@@ -82,7 +82,7 @@ let tabs = [],
   tab, data, loadId = 0,
   selected = new Set(),
   anchor, items = [],
-  clip, side = true,
+  clip, side = true, sidebarCollapsed,
   details = false,
   collapsed = new Set(),
   working = false
@@ -156,6 +156,7 @@ async function load(path = tab.path, deep = tab.deep, mode = 'refresh', select =
       name: deep
     })
     if (id !== loadId) return
+    stopMeasuring()
     if (mode === 'go' && (next.path !== tab.path || deep !== tab.deep)) {
       tab.back.push([tab.path, tab.deep, oldScroll])
       tab.forward = []
@@ -258,11 +259,74 @@ $('#address').onclick = e => {
   if (!e.target.closest('button,input')) editAddress()
 }
 
+const sidebar = $('#sidebar'), sideToggle = $('#toggleSidebar'), sideHint = $('#sideHint')
+let hintTimer, foldTimer
+
+function hideSideHint() {
+  clearTimeout(hintTimer)
+  sideHint.hidden = true
+}
+
+function showSideHint(event) {
+  const button = event.target.closest('button')
+  if (!sidebarCollapsed || !button || !menu.hidden) return
+  hideSideHint()
+  hintTimer = setTimeout(() => {
+    if (!button.isConnected || sidebar.hidden) return
+    const rect = button.getBoundingClientRect()
+    sideHint.textContent = button.getAttribute('aria-label')
+    sideHint.hidden = false
+    sideHint.style.top = Math.min(innerHeight - sideHint.offsetHeight - 6,
+      rect.top + (rect.height - sideHint.offsetHeight) / 2) + 'px'
+  }, 180)
+}
+
+sidebar.addEventListener('mouseover', showSideHint)
+sidebar.addEventListener('focusin', showSideHint)
+for (const event of ['mouseout', 'focusout', 'pointerdown', 'scroll']) {
+  sidebar.addEventListener(event, hideSideHint, true)
+}
+window.addEventListener('blur', hideSideHint)
+window.addEventListener('resize', hideSideHint)
+
+function applySidebar() {
+  hideSideHint()
+  sidebar.hidden = !side
+  sidebar.classList.toggle('folded', sidebarCollapsed)
+  const expanded = side && !sidebarCollapsed
+  const label = expanded ? 'Свернуть область навигации' : 'Развернуть область навигации'
+  sideToggle.disabled = false
+  sideToggle.innerHTML = icon(expanded ? 'fold' : 'unfold', 19)
+  sideToggle.setAttribute('aria-expanded', String(expanded))
+  sideToggle.setAttribute('aria-label', label)
+  sideToggle.title = label + (window.customFrame ? ' (⌘B)' : ' (Ctrl+B)')
+  for (const button of sidebar.querySelectorAll('button')) {
+    if (sidebarCollapsed) button.removeAttribute('title')
+    else button.title = button.getAttribute('aria-label')
+  }
+}
+
+function toggleSidebar() {
+  sidebarCollapsed = side && !sidebarCollapsed
+  side = true
+  sidebar.classList.add('can-animate')
+  applySidebar()
+  // End the transition even if WebKit pauses its animation clock in the background.
+  clearTimeout(foldTimer)
+  foldTimer = setTimeout(() => {
+    for (const transition of sidebar.getAnimations({subtree: true})) transition.finish()
+    sidebar.classList.remove('can-animate')
+  }, 220)
+  // Persist separately so changing the panel never reloads the file list.
+  request('sidebar', {flag: sidebarCollapsed}).catch(error =>
+    toast('Не удалось сохранить вид панели. ' + error.message))
+}
+
 function showSide() {
-  $('aside').hidden = !side
+  sidebarCollapsed ??= data.settings.sidebar_collapsed
 
   function link(f, sub = false, pin = false) {
-    return `<button data-go="${esc(f.path)}" class="${tab.path===f.path?'on ':''}${sub?'sub':''}" title="${esc(f.name)}">${f.path=='@pc'?'<span class="arrow" data-act="drives">'+icon(collapsed.has('drives')?'next':'down',12)+'</span>':''}${glyph(f.icon,20)}<span class="clip">${esc(f.name)}</span>${pin?'<span class="pin">'+icon('pin',14)+'</span>':''}</button>`
+    return `<button data-go="${esc(f.path)}" class="${tab.path===f.path?'on ':''}${sub?'sub':''}" aria-label="${esc(f.name)}">${f.path=='@pc'?'<span class="arrow" data-act="drives">'+icon(collapsed.has('drives')?'next':'down',12)+'</span>':''}${glyph(f.icon,20)}<span class="clip">${esc(f.name)}</span>${pin?'<span class="pin">'+icon('pin',14)+'</span>':''}</button>`
   }
   $('#links').innerHTML = ['@home', '@gallery', '@stars'].map(p => link({
       path: p,
@@ -281,6 +345,7 @@ function showSide() {
       icon: 'user'
     }, true)
   $('#options').innerHTML = btn('settings', 'gear', 'Параметры', 'Параметры')
+  applySidebar()
 }
 
 function showTools() {
@@ -326,6 +391,68 @@ const thumbs = new IntersectionObserver(entries => {
   root: main
 })
 
+const measurable = f => f?.dir && !f.link && f.icon !== 'drive'
+let sizeTask = null
+
+function stopMeasuring() {
+  if (!sizeTask) return
+  clearTimeout(sizeTask.timer)
+  window.ipc.postMessage(JSON.stringify({op: 'cancelSize'}))
+  sizeTask = null
+}
+
+function sizeText(f) {
+  if (!f.dir) return bytes(f.size)
+  if (!measurable(f)) return ''
+  if (f.sizeError) return 'Недоступно'
+  if (f.stats) return (f.stats.skipped ? '≥ ' : '') + bytes(f.size)
+  return sizeTask?.file === f ? 'Подсчёт…' : '—'
+}
+
+function sizeHint(f) {
+  if (f.sizeError) return f.sizeError
+  if (!f.stats) return 'Выберите папку для подсчёта размера'
+  return f.size.toLocaleString('ru-RU') + ' байт' +
+    (f.stats.skipped ? ' · Пропущено: ' + f.stats.skipped : '')
+}
+
+function paintSize(f) {
+  const cell = main.querySelector('[data-i="' + items.indexOf(f) + '"] .file-size')
+  if (cell) {
+    cell.textContent = sizeText(f)
+    cell.title = sizeHint(f)
+  }
+}
+
+function measureFolder(f) {
+  if (sizeTask && sizeTask.file === f) return
+  if (sizeTask) {
+    const previous = sizeTask.file
+    stopMeasuring()
+    paintSize(previous)
+  }
+  if (!measurable(f) || f.stats) return
+  delete f.sizeError
+  const task = sizeTask = {file: f}
+  paintSize(f)
+  // Avoid starting a long scan for an ordinary double-click to open a folder.
+  task.timer = setTimeout(async () => {
+    try {
+      const stats = await request('folderSize', {path: f.path})
+      if (sizeTask !== task || !stats) return
+      f.stats = stats
+      f.size = stats.size
+    } catch (error) {
+      if (sizeTask !== task) return
+      f.sizeError = error.message
+    }
+    sizeTask = null
+    paintSize(f)
+    showStatus()
+    showDetails(f)
+  }, 250)
+}
+
 function renderFile(f, tile = false) {
   const idx = items.push(f) - 1
   const attrs = `data-i="${idx}" title="${esc(f.path)}"`
@@ -335,7 +462,8 @@ function renderFile(f, tile = false) {
   if (tile)
   return `<div ${attrs} class="tile${cut}"><div class="art">${pic}</div><span>${esc(f.name)}</span></div>`
   const info = virtual(tab.path) || tab.deep ? label(f.parent) : kind(f)
-  return `<div ${attrs} class="row${cut}"><div class="name">${pic}<span class="clip">${esc(f.name)}</span>${f.link?icon('link',14):''}</div><div class="clip">${esc(info)}</div><div class="clip">${date(f.modified)}</div><div class="clip">${f.dir?'':bytes(f.size)}</div></div>`
+  const hint = measurable(f) ? `title="${esc(sizeHint(f))}"` : ''
+  return `<div ${attrs} class="row${cut}"><div class="name">${pic}<span class="clip">${esc(f.name)}</span>${f.link?icon('link',14):''}</div><div class="clip">${esc(info)}</div><div class="clip">${date(f.modified)}</div><div class="clip file-size" ${hint}>${sizeText(f)}</div></div>`
 }
 const columns = () => ({
   name: 'Имя',
@@ -349,6 +477,8 @@ function listing(files) {
   const key = tab.sort
   if (key) files.sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1
+    if (key === 'size' && (a.size == null || b.size == null))
+      return Number(a.size == null) - Number(b.size == null)
     const val = f => key === 'type' ? kind(f) : key === 'parent' ? label(f.parent) : f[key]
     return (['modified', 'size'].includes(key) ? val(a) - val(b) : collator.compare(val(a), val(b))) * (
       tab.desc ? -1 : 1)
@@ -415,25 +545,32 @@ function showFiles() {
 function update() {
   main.querySelectorAll('[data-i]').forEach(el => el.classList.toggle('sel', selected.has(items[el.dataset.i]
     .path)))
-  const sel = chosen()
-  const size = sel.length && !sel.some(f => f.dir) ? '  ·  ' + bytes(sel.reduce((n, f) => n + f.size, 0)) : ''
-  $('#status').textContent = 'Элементов: ' + items.length + (sel.length ? '　 Выбрано: ' + sel.length + size :
-    '') + (data.limit ? '　 Показана часть результатов' : '') + (data.skipped ? '　 Пропущено: ' + data
-    .skipped : '')
+  measureFolder(one())
+  showStatus()
   showTools()
   showDetails()
 }
 
-function showDetails() {
+function showStatus() {
+  const sel = chosen()
+  const size = sel.length === 1 && measurable(sel[0]) ? '  ·  ' + sizeText(sel[0]) :
+    sel.length && !sel.some(f => f.dir) ? '  ·  ' + bytes(sel.reduce((n, f) => n + f.size, 0)) : ''
+  $('#status').textContent = 'Элементов: ' + items.length + (sel.length ? '　 Выбрано: ' + sel.length + size :
+    '') + (data.limit ? '　 Показана часть результатов' : '') + (data.skipped ? '　 Пропущено: ' + data
+    .skipped : '')
+}
+
+function showDetails(f = one()) {
   const pane = $('#details')
   pane.hidden = !details
   if (!details) return
-  const f = one()
   const many = selected.size > 1
   const pairs = f ? [
     ['Тип', kind(f)],
+    ['Размер', f.sizeError || sizeText(f)],
+    ['Содержимое', f.stats && `Файлов: ${f.stats.files} · Папок: ${f.stats.folders}`],
+    ['Неполный подсчёт', f.stats?.skipped && 'Пропущено: ' + f.stats.skipped],
     ['Расположение', f.parent],
-    ['Размер', !f.dir && bytes(f.size)],
     ['Дата изменения', date(f.modified)],
     ['Свободно', f.free && bytes(f.free)]
   ] : [
