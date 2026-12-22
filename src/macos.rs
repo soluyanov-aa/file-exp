@@ -10,20 +10,20 @@ use std::{path::Path, process::Command};
 
 pub fn copy_path(path: &str, clipboard: &NSPasteboard) -> Result<Value> {
     if !Path::new(path).is_absolute() {
-        return Err("Нет пути для копирования.".into());
+        return Err("errNoPath".into());
     }
     let text = NSString::from_str(path);
     let items = NSArray::from_slice(&[ProtocolObject::from_ref(&*text)]);
     clipboard.clearContents();
     if !clipboard.writeObjects(&items) {
-        return Err("Не удалось скопировать путь.".into());
+        return Err("errCopy".into());
     }
     Ok(Value::Null)
 }
 
 fn check_file(file: &Path) -> Result<()> {
     if !file.is_absolute() || !file.metadata()?.is_file() {
-        return Err("Выберите обычный файл.".into());
+        return Err("errFile".into());
     }
     Ok(())
 }
@@ -31,7 +31,9 @@ fn check_file(file: &Path) -> Result<()> {
 fn app_icon(workspace: &NSWorkspace, path: &NSString) -> Option<String> {
     // Only send a small representation to WebKit, even for high-resolution bundles.
     let icon = workspace.iconForFile(path);
-    let rep = icon.representations().iter()
+    let rep = icon
+        .representations()
+        .iter()
         .filter(|r| (16..=64).contains(&r.pixelsWide()) && (16..=64).contains(&r.pixelsHigh()))
         .min_by_key(|r| r.pixelsWide().abs_diff(48))?;
     let image = NSImage::initWithSize(NSImage::alloc(), rep.size());
@@ -45,7 +47,7 @@ pub fn applications(file: &Path) -> Result<Value> {
         return Ok(json!([]));
     }
     autoreleasepool(|_| {
-        let url = NSURL::from_file_path(file).ok_or("Недопустимый путь к файлу.")?;
+        let url = NSURL::from_file_path(file).ok_or("errFilePath")?;
         let workspace = NSWorkspace::sharedWorkspace();
         let default = workspace.URLForApplicationToOpenURL(&url);
         let manager = NSFileManager::defaultManager();
@@ -65,37 +67,34 @@ pub fn applications(file: &Path) -> Result<Value> {
 }
 
 // NSOpenPanel must run on the main thread. Cancellation is a normal result.
-pub fn choose_application() -> Result<Value> {
-    let main = MainThreadMarker::new().ok_or("Не удалось открыть окно выбора программы.")?;
+pub fn choose_application(language: crate::i18n::Language) -> Result<Value> {
+    let main = MainThreadMarker::new().ok_or("errPicker")?;
     let panel = NSOpenPanel::openPanel(main);
-    panel.setMessage(Some(ns_string!("Выберите программу для открытия файла")));
-    panel.setPrompt(Some(ns_string!("Открыть")));
+    panel.setMessage(Some(&NSString::from_str(language.text("chooseApp"))));
+    panel.setPrompt(Some(&NSString::from_str(language.text("open"))));
     panel.setDirectoryURL(NSURL::from_directory_path("/Applications").as_deref());
     #[allow(deprecated)] // Also supported before macOS 11.
     panel.setAllowedFileTypes(Some(&NSArray::from_slice(&[ns_string!("app")])));
     match panel.runModal() {
         result if result == NSModalResponseCancel => Ok(Value::Null),
         result if result == NSModalResponseOK => {
-            let path = panel
-                .URL()
-                .and_then(|url| url.path())
-                .ok_or("Нет пути к программе.")?;
+            let path = panel.URL().and_then(|url| url.path()).ok_or("errAppPath")?;
             Ok(json!(path.to_string()))
         }
-        _ => Err("Не удалось открыть окно выбора программы.".into()),
+        _ => Err("errPicker".into()),
     }
 }
 
 pub fn terminal(folder: &Path) -> Result<Value> {
     if !folder.is_absolute() || !folder.metadata()?.is_dir() {
-        return Err("Выберите папку для открытия в Терминале.".into());
+        return Err("errTerminalFolder".into());
     }
     let status = Command::new("/usr/bin/open")
         .args(["-b", "com.apple.Terminal"])
         .arg(folder)
         .status()?;
     if !status.success() {
-        return Err("Не удалось открыть папку в Терминале.".into());
+        return Err("errTerminal".into());
     }
     Ok(Value::Null)
 }
@@ -103,10 +102,12 @@ pub fn terminal(folder: &Path) -> Result<Value> {
 pub fn open_with(file: &Path, app: &Path) -> Result<()> {
     check_file(file)?;
     if !app.is_absolute()
-        || !app.extension().is_some_and(|s| s.eq_ignore_ascii_case("app"))
+        || !app
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("app"))
         || !app.is_dir()
     {
-        return Err("Выберите установленную программу (.app).".into());
+        return Err("errApp".into());
     }
     let status = Command::new("/usr/bin/open")
         .arg("-a")
@@ -114,7 +115,7 @@ pub fn open_with(file: &Path, app: &Path) -> Result<()> {
         .arg(file)
         .status()?;
     if !status.success() {
-        return Err("Не удалось открыть файл в выбранной программе.".into());
+        return Err("errOpenWith".into());
     }
     Ok(())
 }

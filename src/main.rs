@@ -1,6 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod actions;
 mod catalog;
+mod i18n;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use tao::platform::unix::WindowExtUnix;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -21,6 +26,7 @@ use tao::{
 
 enum Message {
     Window(String),
+    Language(i18n::Language),
     Response(String),
 }
 
@@ -45,8 +51,10 @@ fn main() -> wry::Result<()> {
             )
         })
         .unwrap_or((1140., 735.));
+    let initial_settings = Settings::load();
+    let language = initial_settings.language;
     let builder = WindowBuilder::new()
-        .with_title("Проводник")
+        .with_title(language.text("appName"))
         .with_inner_size(LogicalSize::new(width, height))
         .with_min_inner_size(LogicalSize::new(760., 490.));
     #[cfg(target_os = "macos")]
@@ -58,9 +66,11 @@ fn main() -> wry::Result<()> {
             .with_titlebar_buttons_hidden(true)
             .with_fullsize_content_view(true)
     };
-    let window = builder.build(&event_loop).expect("Не удалось создать окно");
+    let window = builder
+        .build(&event_loop)
+        .expect(language.text("errWindow"));
     // Serialize writes. Keep directory reads and thumbnail decoding off the UI thread.
-    let settings = Arc::new(Mutex::new(Settings::load()));
+    let settings = Arc::new(Mutex::new(initial_settings));
     let (tx, rx) = mpsc::channel::<Request>();
     let (scan, scans) = mpsc::channel::<Request>();
     let (thumb, thumbs) = mpsc::channel::<Request>();
@@ -97,6 +107,8 @@ fn main() -> wry::Result<()> {
                         "applications" => macos::applications(req.path.as_ref()),
                         #[cfg(target_os = "macos")]
                         "terminal" => macos::terminal(req.path.as_ref()),
+                        #[cfg(target_os = "linux")]
+                        "terminal" => linux::terminal(req.path.as_ref()),
                         _ => actions::preview(&req),
                     };
                     respond(&proxy, req.id, result);
@@ -104,14 +116,22 @@ fn main() -> wry::Result<()> {
             });
         }
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let panel_settings = settings.clone();
     let events = proxy.clone();
     std::thread::spawn(move || {
         for req in rx {
             let id = req.id;
             let mut snapshot = settings.lock().unwrap().clone();
+            let changing_language = req.op == "language";
             let result = actions::apply(&mut snapshot, req);
             let saved = snapshot.save();
-            *settings.lock().unwrap() = snapshot;
+            if changing_language && result.is_ok() && saved.is_ok() {
+                let _ = events.send_event(Message::Language(snapshot.language));
+            }
+            if !changing_language || saved.is_ok() {
+                *settings.lock().unwrap() = snapshot;
+            }
             respond(&events, id, result.and_then(|v| saved.map(|_| v)));
         }
     });
@@ -126,15 +146,24 @@ fn main() -> wry::Result<()> {
             "/*JS*/",
             &[
                 include_str!("../ui/icons.js"),
+                &format!("const translations = {};", *i18n::MESSAGES),
+                include_str!("../ui/i18n.js"),
                 include_str!("../ui/app.js"),
                 include_str!("../ui/commands.js"),
             ]
             .join("\n"),
         );
+    #[cfg(target_os = "linux")]
+    let parent = {
+        use gtk::prelude::GtkWindowExt;
+        window.gtk_window().set_icon_name(Some("file-exp"));
+        window.gtk_window().clone()
+    };
     let web = wry::WebViewBuilder::new()
         .with_initialization_script(format!(
-            "window.startPath={};window.platform='{}';window.customFrame=window.platform==='macos';",
+            "window.startPath={};window.initialLanguage='{}';window.platform='{}';window.customFrame=window.platform==='macos';",
             json!(initial),
+            language.code(),
             std::env::consts::OS
         ))
         .with_html(html)
@@ -156,12 +185,26 @@ fn main() -> wry::Result<()> {
                     let _ = scan.send(r);
                 }
                 #[cfg(target_os = "macos")]
-                "chooseApplication" => respond(&proxy, r.id, macos::choose_application()),
+                "chooseApplication" => {
+                    let language = panel_settings.lock().unwrap().language;
+                    respond(&proxy, r.id, macos::choose_application(language));
+                }
                 #[cfg(target_os = "macos")]
                 "copyPath" => {
                     let clipboard = objc2_app_kit::NSPasteboard::generalPasteboard();
                     respond(&proxy, r.id, macos::copy_path(&r.path, &clipboard));
                 }
+                #[cfg(target_os = "linux")]
+                "terminal" => {
+                    let _ = scan.send(r);
+                }
+                #[cfg(target_os = "linux")]
+                "chooseApplication" => {
+                    let language = panel_settings.lock().unwrap().language;
+                    respond(&proxy, r.id, linux::choose_application(&parent, r.path.as_ref(), language));
+                }
+                #[cfg(target_os = "linux")]
+                "copyPath" => respond(&proxy, r.id, linux::copy_path(&r.path)),
                 "folderSize" => {
                     latest.store(r.id, Ordering::Relaxed);
                     let _ = measure.send(r);
@@ -179,7 +222,6 @@ fn main() -> wry::Result<()> {
     let view = web.build(&window)?;
     #[cfg(target_os = "linux")]
     let view = {
-        use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         web.build_gtk(window.default_vbox().unwrap())?
     };
@@ -198,6 +240,9 @@ fn main() -> wry::Result<()> {
                     was_fullscreen = active;
                     let _ = view.evaluate_script(&format!("window.showFullscreen?.({active})"));
                 }
+            }
+            Event::UserEvent(Message::Language(language)) => {
+                window.set_title(language.text("appName"));
             }
             Event::UserEvent(Message::Response(js)) => {
                 let _ = view.evaluate_script(&js);

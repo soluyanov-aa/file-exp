@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -11,12 +12,12 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn places() -> Vec<(PathBuf, &'static str, &'static str)> {
     [
-        (dirs::desktop_dir(), "Рабочий стол", "desktop"),
-        (dirs::download_dir(), "Загрузки", "download"),
-        (dirs::document_dir(), "Документы", "document"),
-        (dirs::picture_dir(), "Изображения", "picture"),
-        (dirs::audio_dir(), "Музыка", "music"),
-        (dirs::video_dir(), "Видео", "video"),
+        (dirs::desktop_dir(), "desktop", "desktop"),
+        (dirs::download_dir(), "downloads", "download"),
+        (dirs::document_dir(), "documents", "document"),
+        (dirs::picture_dir(), "pictures", "picture"),
+        (dirs::audio_dir(), "music", "music"),
+        (dirs::video_dir(), "videos", "video"),
     ]
     .into_iter()
     .filter_map(|(p, name, icon)| Some((p?, name, icon)))
@@ -26,6 +27,7 @@ fn places() -> Vec<(PathBuf, &'static str, &'static str)> {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
+    pub language: Language,
     pub pins: Vec<PathBuf>,
     pub stars: Vec<PathBuf>,
     pub recent: Vec<PathBuf>,
@@ -38,6 +40,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: Language::default(),
             pins: places()
                 .into_iter()
                 .map(|p| p.0)
@@ -56,7 +59,7 @@ impl Default for Settings {
 impl Settings {
     fn file() -> Result<PathBuf> {
         Ok(dirs::config_dir()
-            .ok_or("Недоступен каталог настроек")?
+            .ok_or("errSettings")?
             .join("FileExp")
             .join("settings.json"))
     }
@@ -164,10 +167,10 @@ fn entry(path: PathBuf, known: &[(PathBuf, &'static str, &'static str)]) -> Opti
 // result limits do not apply here. Never descend through directory symlinks.
 pub fn folder_size(path: &Path, cancelled: impl Fn() -> bool) -> Result<Value> {
     if !path.is_absolute() || path.parent().is_none() {
-        return Err("Выберите папку, а не весь диск.".into());
+        return Err("errDrive".into());
     }
     if !path.symlink_metadata()?.is_dir() {
-        return Err("Размер доступен для обычных папок.".into());
+        return Err("errFolderSize".into());
     }
     let mut pending = vec![path.to_owned()];
     let (mut size, mut files, mut folders, mut skipped) = (0_u64, 0_u64, 0_u64, 0_u64);
@@ -199,9 +202,7 @@ pub fn folder_size(path: &Path, cancelled: impl Fn() -> bool) -> Result<Value> {
                 folders += 1;
                 pending.push(entry.path());
             } else if meta.is_file() {
-                size = size
-                    .checked_add(meta.len())
-                    .ok_or("Слишком большой размер папки.")?;
+                size = size.checked_add(meta.len()).ok_or("errTooLarge")?;
                 files += 1;
             }
         }
@@ -213,13 +214,13 @@ pub fn resolve(s: &str) -> Result<PathBuf> {
     let s = s.trim_matches('"');
     let path = if s == "~" || s.starts_with("~/") {
         dirs::home_dir()
-            .ok_or("Нет домашней папки")?
+            .ok_or("errHome")?
             .join(s.get(2..).unwrap_or(""))
     } else {
         PathBuf::from(s)
     };
     if !path.is_absolute() {
-        return Err("Введите полный путь к папке".into());
+        return Err("errFullPath".into());
     }
     Ok(std::path::absolute(path)?)
 }
@@ -230,7 +231,9 @@ fn volumes(home: &Path) -> Vec<Value> {
         .map(|c| PathBuf::from(format!("{c}:\\")))
         .filter(|p| p.is_dir())
         .collect::<Vec<_>>();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let roots = crate::linux::volume_roots();
+    #[cfg(not(any(windows, target_os = "linux")))]
     let roots = {
         let mut roots = vec![PathBuf::from("/")];
         let base = if cfg!(target_os = "macos") {
@@ -248,19 +251,25 @@ fn volumes(home: &Path) -> Vec<Value> {
     roots
         .into_iter()
         .map(|root| {
-            let target = if root == Path::new("/") { home } else { &root };
+            let target = if cfg!(target_os = "macos") && root == Path::new("/") {
+                home
+            } else {
+                &root
+            };
             let name = if root == Path::new("/") {
                 if cfg!(target_os = "macos") {
                     "Macintosh HD".into()
                 } else {
-                    "Файловая система".into()
+                    "/".into()
                 }
             } else {
                 root.file_name()
                     .unwrap_or(root.as_os_str())
                     .to_string_lossy()
             };
-            json!({"path":root,"name":name,"dir":true,"icon":"drive",
+            let name_key =
+                (root == Path::new("/") && !cfg!(target_os = "macos")).then_some("fileSystem");
+            json!({"path":root,"name":name,"nameKey":name_key,"dir":true,"icon":"drive",
                "free":fs2::available_space(target).ok(),"total":fs2::total_space(target).ok()})
         })
         .collect()
@@ -333,7 +342,7 @@ fn walk(
 
 pub fn list(s: &Settings, location: &str, search: &str) -> Result<Value> {
     let known = places();
-    let home = dirs::home_dir().ok_or("Нет домашней папки")?;
+    let home = dirs::home_dir().ok_or("errHome")?;
     let query = search.trim().to_lowercase();
     let mut crumbs = vec![];
     let mut path = location.to_owned();
@@ -398,7 +407,7 @@ pub fn list(s: &Settings, location: &str, search: &str) -> Result<Value> {
     }
     let places = known
         .iter()
-        .map(|(p, n, i)| json!({"path":p,"name":n,"icon":i,"dir":true}))
+        .map(|(p, n, i)| json!({"path":p,"nameKey":n,"icon":i,"dir":true}))
         .collect::<Vec<_>>();
     let pins = s.pins.iter().map(|p| places.iter().find(|v|v["path"]==p.to_string_lossy().as_ref())
         .cloned().unwrap_or_else(||json!({"path":p,"name":p.file_name().unwrap_or(p.as_os_str()).to_string_lossy(),"icon":"folder","dir":true})))
@@ -412,13 +421,11 @@ pub fn list(s: &Settings, location: &str, search: &str) -> Result<Value> {
 pub fn friendly(e: &(dyn std::error::Error + 'static)) -> String {
     if let Some(e) = e.downcast_ref::<io::Error>() {
         return match e.kind() {
-            io::ErrorKind::AlreadyExists => "Такое имя уже занято. Выберите другое.".into(),
-            io::ErrorKind::NotFound => "Файл или папка не найдены.".into(),
-            io::ErrorKind::PermissionDenied => "Доступ запрещён. Проверьте права на папку.".into(),
-            io::ErrorKind::NotADirectory => "Указанный путь не является папкой.".into(),
-            io::ErrorKind::CrossesDevices => {
-                "Перемещение между дисками недоступно. Используйте копирование.".into()
-            }
+            io::ErrorKind::AlreadyExists => "errExists".into(),
+            io::ErrorKind::NotFound => "errMissing".into(),
+            io::ErrorKind::PermissionDenied => "errDenied".into(),
+            io::ErrorKind::NotADirectory => "errDirectory".into(),
+            io::ErrorKind::CrossesDevices => "errVolume".into(),
             _ => e.to_string(),
         };
     }

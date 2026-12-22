@@ -1,3 +1,4 @@
+const desktopActions = ['macos', 'linux'].includes(window.platform)
 const option = (id, ic, title, key = '', enabled = true) =>
   `<button data-act="${id}" ${enabled?'':'disabled'}>${icon(ic,17)}${esc(title)}<small>${esc(key)}</small></button>`
 const checked = (id, title, yes) => option(id, yes ? 'check' : '', title)
@@ -15,8 +16,8 @@ function popup(e, rows, context = false) {
 function ask(title, action, value, body = '') {
   return new Promise(resolve => {
     dialog.innerHTML = '<form method="dialog"><h2>' + esc(title) + '</h2>' + esc(body) + (value === null ?
-        '' : '<input required autocomplete="off" spellcheck="false" aria-label="Имя">') +
-      '<div class="actions"><button type="button" id="cancel">Отмена</button><button class="primary" value="ok">' +
+        '' : '<input required autocomplete="off" spellcheck="false" aria-label="' + tr('name') + '">') +
+      '<div class="actions"><button type="button" id="cancel">' + tr('cancel') + '</button><button class="primary" value="ok">' +
       esc(action) + '</button></div></form>'
     dialog.returnValue = ''
     dialog.showModal()
@@ -36,11 +37,11 @@ function protectedPath(f) {
     data.drives.some(x => x.path === f?.path) || tab.path === '@home' && data.settings.pins.includes(f?.path)
 }
 async function mutate(op, args, success = '') {
-  if (working) return toast('Дождитесь завершения операции')
+  if (working) return toast(tr('wait'))
   working = true
   let select = []
   try {
-    if (op === 'paste') toast('Обработка файлов…', 0)
+    if (op === 'paste') toast(tr('processing'), 0)
     select = await request(op, args)
     if (op === 'paste' && args.flag) clip = null
     if (op === 'new' && tab.path === '@home') await load(args.path, '', 'go', select)
@@ -60,12 +61,17 @@ async function openFile(f, app = '') {
 }
 
 async function openWith(f) {
+  if (window.platform === 'linux') {
+    const app = await request('chooseApplication', { path: f.path })
+    if (app) await openFile(f, app)
+    return
+  }
   dialog.innerHTML = `<form method="dialog">
-    <h2>Открыть с помощью</h2>
+    <h2>${tr('openWithTitle')}</h2>
     <div class="clip" title="${esc(f.path)}">${esc(f.name)}</div>
-    <div class="apps">Поиск программ…</div>
-    <div class="actions"><button value="other">Другая программа…</button>
-      <button value="cancel" autofocus>Отмена</button></div></form>`
+    <div class="apps">${tr('findingApps')}</div>
+    <div class="actions"><button value="other">${tr('otherApp')}</button>
+      <button value="cancel" autofocus>${tr('cancel')}</button></div></form>`
   const list = dialog.querySelector('.apps')
   dialog.returnValue = ''
   dialog.showModal()
@@ -81,8 +87,8 @@ async function openWith(f) {
     list.innerHTML = apps.map((app, index) =>
       `<button value="${index}" title="${esc(app.path)}">
         ${app.icon ? `<img width="24" height="24" alt="" src="data:image/tiff;base64,${app.icon}">` : icon('application', 24)}
-        <span class="clip">${esc(app.name)}</span>${app.isDefault ? '<small>По умолчанию</small>' : ''}
-      </button>`).join('') || 'Выберите программу вручную.'
+        <span class="clip">${esc(app.name)}</span>${app.isDefault ? '<small>' + tr('defaultApp') + '</small>' : ''}
+      </button>`).join('') || tr('chooseManually')
     list.querySelector('button')?.focus()
   } catch (error) {
     list.textContent = error.message
@@ -118,27 +124,27 @@ function context(e, f) {
   const pin = f?.dir && data.settings.pins.includes(f.path)
   const star = has && data.settings.stars.includes(f.path)
   popup(e, [
-    has && only && option('open', 'open', 'Открыть', 'Enter'),
-    window.platform === 'macos' && has && !f.dir && only &&
-      option('openWith', 'application', 'Открыть с помощью…'),
-    f?.dir && only && option('openTab', 'plus', 'Открыть в новой вкладке'),
-    window.platform === 'macos' && only && (has ? f.dir : normal()) &&
-      option('terminal', 'terminal', 'Открыть в Терминале'),
-    measurable(f) && only && option('folderSize', 'details', 'Размер папки'),
-    has && only && f.parent && option('location', 'folder', 'Открыть расположение'),
+    has && only && option('open', 'open', tr('open'), 'Enter'),
+    desktopActions && has && !f.dir && only &&
+      option('openWith', 'application', tr('openWith')),
+    f?.dir && only && option('openTab', 'plus', tr('openTab')),
+    desktopActions && only && (has ? f.dir : normal()) &&
+      option('terminal', 'terminal', tr('terminal')),
+    measurable(f) && only && option('folderSize', 'details', tr('folderSize')),
+    has && only && f.parent && option('location', 'folder', tr('openLocation')),
     has && '<hr>',
-    canEdit && option('cut', 'cut', 'Вырезать', 'Ctrl+X'),
-    canEdit && option('copy', 'copy', 'Копировать', 'Ctrl+C'),
-    !has && normal() && option('paste', 'paste', 'Вставить', 'Ctrl+V', !!clip),
-    canEdit && only && option('rename', 'rename', 'Переименовать', 'F2'),
-    !has && normal() && option('folder', 'folder', 'Создать папку', 'Ctrl+Shift+N'),
-    !has && normal() && option('file', 'file', 'Создать файл'),
-    !has && option('refresh', 'refresh', 'Обновить', 'F5'),
-    has && only && f.dir && option('pin', 'pin', pin ? 'Открепить от быстрого доступа' :
-      'Закрепить в быстром доступе'),
-    has && only && option('star', 'star', star ? 'Убрать из избранного' : 'Добавить в избранное'),
-    canEdit && '<hr>', canEdit && option('trash', 'trash', 'В корзину', 'Del'),
-    option('details', 'details', details ? 'Скрыть сведения' : 'Показать сведения', 'Alt+P')
+    canEdit && option('cut', 'cut', tr('cut'), 'Ctrl+X'),
+    canEdit && option('copy', 'copy', tr('copy'), 'Ctrl+C'),
+    !has && normal() && option('paste', 'paste', tr('paste'), 'Ctrl+V', !!clip),
+    canEdit && only && option('rename', 'rename', tr('rename'), 'F2'),
+    !has && normal() && option('folder', 'folder', tr('createFolder'), 'Ctrl+Shift+N'),
+    !has && normal() && option('file', 'file', tr('createFile')),
+    !has && option('refresh', 'refresh', tr('refresh'), 'F5'),
+    has && only && f.dir && option('pin', 'pin', pin ? tr('unpinQuick') :
+      tr('pinQuick')),
+    has && only && option('star', 'star', star ? tr('removeFavorite') : tr('addFavorite')),
+    canEdit && '<hr>', canEdit && option('trash', 'trash', tr('trash'), 'Del'),
+    option('details', 'details', details ? tr('hideDetails') : tr('showDetails'), 'Alt+P')
   ], true)
 }
 
@@ -179,11 +185,11 @@ async function action(a, e) {
     case 'copyPath': {
       const path = $('#detailPath').textContent
       try {
-        if (window.platform === 'macos') await request('copyPath', { path })
+        if (desktopActions) await request('copyPath', { path })
         else await navigator.clipboard.writeText(path)
-        toast('Путь скопирован')
+        toast(tr('pathCopied'))
       } catch {
-        toast('Не удалось скопировать путь')
+        toast(tr('copyFailed'))
       }
       break
     }
@@ -213,15 +219,15 @@ async function action(a, e) {
       showFiles();
       break
     case 'new':
-      return popup(e, [option('folder', 'folder', 'Папку', 'Ctrl+Shift+N'), option('file', 'file',
-        'Текстовый документ')])
+      return popup(e, [option('folder', 'folder', tr('folderOption'), 'Ctrl+Shift+N'), option('file', 'file',
+        tr('textDocument'))])
     case 'folder':
     case 'file': {
       if (!normal() && tab.path !== '@home') return
       const folder = a === 'folder'
       const path = tab.path === '@home' ? data.home : tab.path
-      const name = await ask(folder ? 'Новая папка' : 'Новый файл', 'Создать', folder ? 'Новая папка' :
-        'Новый файл.txt', tab.path === '@home' ? path : '')
+      const name = await ask(folder ? tr('newFolder') : tr('newFile'), tr('create'), folder ? tr('newFolder') :
+        tr('newFile') + '.txt', tab.path === '@home' ? path : '')
       if (name) return mutate('new', {
         path,
         name,
@@ -231,7 +237,7 @@ async function action(a, e) {
     }
     case 'rename': {
       if (!f) return
-      const name = await ask('Переименовать', 'Сохранить', f.name)
+      const name = await ask(tr('rename'), tr('save'), f.name)
       if (name && name !== f.name) return mutate('rename', {
         path: f.path,
         name
@@ -239,10 +245,10 @@ async function action(a, e) {
       break
     }
     case 'trash': {
-      const msg = paths.length === 1 ? '«' + label(paths[0]) + '»' : 'Выбрано объектов: ' + paths.length
-      if (await ask('Переместить в корзину?', 'В корзину', null, msg)) return mutate('trash', {
+      const msg = paths.length === 1 ? tr('quotedName', label(paths[0])) : tr('selectedCount', paths.length)
+      if (await ask(tr('trashConfirm'), tr('trash'), null, msg)) return mutate('trash', {
         paths
-      }, 'Перемещено в корзину')
+      }, tr('trashed'))
       break
     }
     case 'copy':
@@ -252,14 +258,14 @@ async function action(a, e) {
         cut: a === 'cut'
       }
       showFiles();
-      toast((clip.cut ? 'Готово к перемещению: ' : 'Скопировано: ') + paths.length);
+      toast(tr(clip.cut ? 'readyToMove' : 'copied', paths.length));
       break
     case 'paste':
       if (clip && normal()) return mutate('paste', {
         paths: clip.paths,
         path: tab.path,
         flag: clip.cut
-      }, 'Готово')
+      }, tr('done'))
       break
     case 'pin':
     case 'star': {
@@ -268,12 +274,12 @@ async function action(a, e) {
       return mutate(a, {
         path: f.path,
         flag
-      }, a === 'pin' ? (flag ? 'Папка закреплена' : 'Папка откреплена') : (flag ?
-        'Добавлено в избранное' : 'Удалено из избранного'))
+      }, a === 'pin' ? (flag ? tr('pinned') : tr('unpinned')) : (flag ?
+        tr('added') : tr('removed')))
     }
     case 'sort':
       return popup(e, [...Object.entries(columns()).map(([k, v]) => checked('sort-' + k, v, k === tab
-        .sort)), '<hr>', checked('asc', 'По возрастанию', !tab.desc), checked('desc', 'По убыванию', tab
+        .sort)), '<hr>', checked('asc', tr('ascending'), !tab.desc), checked('desc', tr('descending'), tab
           .desc)
       ])
     case 'asc':
@@ -283,19 +289,21 @@ async function action(a, e) {
       showFiles();
       break
     case 'view':
-      return popup(e, [checked('list', 'Таблица', tab.view === 'list'), checked('grid', 'Крупные значки',
-        tab.view === 'grid'), '<hr>', checked('compact', 'Компактный вид', settings.compact), checked(
-        'side', 'Область навигации', side), checked('details', 'Область сведений', details), checked(
-        'hidden', 'Скрытые элементы', settings.hidden)])
+      return popup(e, [checked('list', tr('list'), tab.view === 'list'), checked('grid', tr('largeIcons'),
+        tab.view === 'grid'), '<hr>', checked('compact', tr('compact'), settings.compact), checked(
+        'side', tr('navigation'), side), checked('details', tr('detailsPane'), details), checked(
+        'hidden', tr('hidden'), settings.hidden)])
     case 'more':
-      return popup(e, [option('all', 'check', 'Выделить всё', 'Ctrl+A'), option('invert', 'list',
-        'Обратить выделение'), option('pin', 'pin', settings.pins.includes(f?.path) ?
-        'Открепить папку' : 'Закрепить папку', '', !!f?.dir), '<hr>', option('settings', 'gear',
-        'Параметры')])
+      return popup(e, [option('all', 'check', tr('selectAll'), 'Ctrl+A'), option('invert', 'list',
+        tr('invert')), option('pin', 'pin', settings.pins.includes(f?.path) ?
+        tr('unpin') : tr('pin'), '', !!f?.dir), '<hr>', option('settings', 'gear',
+        tr('settings'))])
     case 'settings':
-      return popup(e, [checked('dark', 'Тёмная тема', settings.dark), checked('hidden', 'Скрытые элементы',
-        settings.hidden), checked('compact', 'Компактный вид', settings.compact), checked('side',
-        'Область навигации', side)])
+      return popup(e, [checked('dark', tr('dark'), settings.dark), checked('hidden', tr('hidden'),
+        settings.hidden), checked('compact', tr('compact'), settings.compact), checked('side',
+        tr('navigation'), side), '<hr>', '<div class="menu-label">' + tr('language') + '</div>',
+        ...Object.entries(languages).map(([code, name]) =>
+          checked('language-' + code, name, code === language))])
     case 'dark':
     case 'hidden':
     case 'compact':
@@ -325,6 +333,7 @@ async function action(a, e) {
       go(tab.path);
       break
     default:
+      if (a.startsWith('language-')) return changeLanguage(a.slice(9))
       if (a.startsWith('sort-')) changeSort(a.slice(5))
   }
 }
@@ -513,15 +522,14 @@ document.onkeydown = e => {
     })
   }
 }
-$('#plus').innerHTML = btn('newtab', 'plus', 'Новая вкладка (Ctrl+T)', '', '', 16)
 let fullscreen = false
 window.showFullscreen = active => {
   fullscreen = active
   if (!window.customFrame) return
-  $('#frame').innerHTML = btn('min', 'min', 'Свернуть', '', '', 15) +
-    btn('max', active ? 'restore' : 'max', active ? 'Выйти из полноэкранного режима' : 'На весь экран', '', '', 14) +
-    btn('close', 'close', 'Закрыть', '', '', 16)
+  $('#frame').innerHTML = btn('min', 'min', tr('minimize'), '', '', 15) +
+    btn('max', active ? 'restore' : 'max', active ? tr('exitFullscreen') : tr('fullscreen'), '', '', 14) +
+    btn('close', 'close', tr('close'), '', '', 16)
 }
-window.showFullscreen(false)
+applyLanguage(window.initialLanguage)
 $('#searchBox').insertAdjacentHTML('beforeend', icon('search', 17))
 newTab(window.startPath || '@home')

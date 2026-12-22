@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=File Explorer
+Name[ru]=Проводник
+Name[zh_CN]=文件资源管理器
+Comment=Browse local files and folders
+Comment[ru]=Просмотр локальных файлов и папок
+Comment[zh_CN]=浏览本地文件和文件夹
+Exec=file-exp %f
+TryExec=file-exp
+Icon=file-exp
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupNotify=true

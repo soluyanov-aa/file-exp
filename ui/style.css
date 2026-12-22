@@ -362,7 +362,7 @@ nav {
 
 aside {
   display: flex;
-  width: clamp(202px, 19vw, 252px);
+  width: clamp(202px, max(19vw, 27ch), 252px);
   flex: none;
   flex-direction: column;
   background: var(--panel);
@@ -856,6 +856,12 @@ dialog,
   max-height: 95vh;
   overflow: auto;
   font-size: 13.5px
+}
+
+#menu .menu-label {
+  padding: 5px 11px 3px;
+  color: var(--muted);
+  font-size: 12px
 }
 
 #menu button {

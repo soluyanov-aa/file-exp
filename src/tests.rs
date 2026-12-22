@@ -153,7 +153,10 @@ fn folder_size_includes_nested_and_hidden_files() {
         std::os::unix::fs::symlink(dir.join(".hidden"), dir.join("alias")).unwrap();
     }
     let stats = catalog::folder_size(dir, || false).unwrap();
-    assert_eq!(stats, serde_json::json!({"size":2052,"files":3,"folders":2,"skipped":0}));
+    assert_eq!(
+        stats,
+        serde_json::json!({"size":2052,"files":3,"folders":2,"skipped":0})
+    );
 }
 
 #[test]
@@ -192,7 +195,8 @@ fn sidebar_default_and_saved_preference_are_compatible() {
     let mut change = req("sidebar", Path::new(""), "");
     change.flag = true;
     actions::apply(&mut settings, change).unwrap();
-    let restored: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+    let restored: Settings =
+        serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
     assert!(restored.sidebar_collapsed && restored.dark);
 }
 
@@ -210,7 +214,9 @@ fn copy_path_writes_plain_text_and_skips_virtual_locations() {
     }
     let text = clipboard.stringForType(ns_string!("public.utf8-plain-text"));
     // SAFETY: releaseGlobally takes no arguments and only releases this private pasteboard.
-    unsafe { let _: () = objc2::msg_send![&*clipboard, releaseGlobally]; }
+    unsafe {
+        let _: () = objc2::msg_send![&*clipboard, releaseGlobally];
+    }
     assert_eq!(text.unwrap().to_string(), path);
 }
 
@@ -249,4 +255,58 @@ fn open_with_rejects_invalid_targets_without_changing_recent() {
         assert!(Path::new(app["path"].as_str().unwrap()).is_absolute());
         assert!(!app["name"].as_str().unwrap().is_empty());
     }
+}
+
+#[test]
+fn language_setting_round_trips_and_preserves_older_settings() {
+    use crate::i18n::Language;
+    let mut s: Settings = serde_json::from_str(r#"{"dark":true}"#).unwrap();
+    assert_eq!(s.language, Language::Russian);
+    for code in ["en", "zh-CN", "ru"] {
+        actions::apply(&mut s, req("language", Path::new(""), code)).unwrap();
+        s = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(s.language.code(), code);
+        assert!(s.dark);
+    }
+    let unknown: Settings = serde_json::from_str(r#"{"language":"xx","hidden":true}"#).unwrap();
+    assert_eq!(unknown.language, Language::Russian);
+    assert!(unknown.hidden);
+    assert!(actions::apply(&mut s, req("language", Path::new(""), "xx")).is_err());
+}
+
+#[test]
+fn languages_have_matching_messages_and_placeholders() {
+    use crate::i18n::MESSAGES;
+    let ru = MESSAGES["ru"].as_object().unwrap();
+    for code in ["en", "zh-CN"] {
+        let messages = MESSAGES[code].as_object().unwrap();
+        assert_eq!(messages.len(), ru.len());
+        for (key, original) in ru {
+            let text = messages[key].as_str().unwrap();
+            assert!(!text.trim().is_empty(), "{code}: {key}");
+            for marker in ["{0}", "{1}"] {
+                assert_eq!(
+                    original.as_str().unwrap().matches(marker).count(),
+                    text.matches(marker).count(),
+                    "{code}: {key}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn localized_copy_names_preserve_the_original_file_name() {
+    let dir = Sandbox::new();
+    let file = dir.0.join("Документ.txt");
+    fs::write(&file, "test").unwrap();
+    let mut s = Settings::default();
+    for (code, suffix) in [("en", "Copy"), ("zh-CN", "副本")] {
+        actions::apply(&mut s, req("language", Path::new(""), code)).unwrap();
+        let mut paste = req("paste", &dir.0, "");
+        paste.paths.push(file.clone());
+        actions::apply(&mut s, paste).unwrap();
+        assert!(dir.0.join(format!("Документ — {suffix}.txt")).is_file());
+    }
+    assert!(file.is_file());
 }

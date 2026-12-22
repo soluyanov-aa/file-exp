@@ -20,11 +20,13 @@ function request(op, args = {}) {
 window.reply = (id, value, error) => {
   const p = pending.get(id)
   pending.delete(id)
-  if (p) error ? p.fail(Error(error)) : p.ok(value)
+  if (!p) return
+  if (error) p.fail(Object.assign(Error(errorMessage(error)), {code: error}))
+  else p.ok(value)
 }
 
 function frame(name) {
-  if (name === 'close' && working) return toast('Дождитесь завершения операции')
+  if (name === 'close' && working) return toast(tr('wait'))
   window.ipc.postMessage(JSON.stringify({
     op: 'window',
     name
@@ -40,13 +42,13 @@ function toast(text, ms = 3000) {
 window.onunhandledrejection = e => toast(e.reason.message)
 window.onerror = (msg, url, line) => toast(msg + ' · ' + line, 8000)
 const titles = {
-  '@home': 'Главная',
-  '@pc': 'Этот компьютер',
-  '@stars': 'Избранное',
-  '@gallery': 'Галерея'
+  '@home': 'home',
+  '@pc': 'pc',
+  '@stars': 'favorites',
+  '@gallery': 'gallery'
 }
 const virtual = path => !!titles[path]
-const label = path => titles[path] || data?.places.find(f => f.path == path)?.name || data?.drives.find(f => f
+const label = path => virtual(path) ? tr(titles[path]) : data?.places.find(f => f.path == path)?.name || data?.drives.find(f => f
   .path == path)?.name || path?.split(/[\\/]/).filter(Boolean).pop() || path
 const placeIcon = path => virtual(path) ? path.slice(1) : data?.places.find(f => f.path == path)?.icon || data
   ?.drives.find(f => f.path == path)?.icon || 'folder'
@@ -61,23 +63,12 @@ const bytes = n => {
     i++;
     n /= 1024
   }
-  return n.toLocaleString('ru-RU', {
+  return n.toLocaleString(language, {
     maximumFractionDigits: i && n < 100 ? 1 : 0
-  }) + ' ' + ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'][i]
+  }) + ' ' + tr(['bytes', 'kb', 'mb', 'gb', 'tb'][i])
 }
-const dateFmt = new Intl.DateTimeFormat('ru-RU', {
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit'
-})
 const date = n => n ? dateFmt.format(n * 1000).replace(',', '') : ''
-const kind = f => f.link ? 'Ссылка' : f.dir ? 'Папка' : f.ext ? 'Файл ' + f.ext.toUpperCase() : 'Файл'
-const collator = new Intl.Collator('ru', {
-  numeric: true,
-  sensitivity: 'base'
-})
+const kind = f => f.link ? tr('link') : f.dir ? tr('folder') : f.ext ? tr('fileType', f.ext.toUpperCase()) : tr('file')
 let tabs = [],
   tab, data, loadId = 0,
   selected = new Set(),
@@ -132,7 +123,7 @@ function closeTab(t) {
 
 function showTabs() {
   $('#tabs').innerHTML = tabs.map((t, i) =>
-    `<div class="tab ${tab===t?'current':''}" data-tab="${i}" title="${esc(t.path)}">${glyph(placeIcon(t.path),19)}<span class="clip">${esc(label(t.path))}</span>${btn('closeTab','close','Закрыть вкладку (Ctrl+W)','','',13)}</div>`
+    `<div class="tab ${tab===t?'current':''}" data-tab="${i}" title="${esc(virtual(t.path) ? label(t.path) : t.path)}">${glyph(placeIcon(t.path),19)}<span class="clip">${esc(label(t.path))}</span>${btn('closeTab','close',tr('closeTab'),'','',13)}</div>`
     ).join('')
   $('.tab.current')?.scrollIntoView({
     block: 'nearest',
@@ -148,7 +139,7 @@ async function load(path = tab.path, deep = tab.deep, mode = 'refresh', select =
   const oldScroll = main.scrollTop
   if (mode === 'restore') main.inert = true
   const wait = setTimeout(() => {
-    if (id === loadId) toast('Чтение папки…', 0)
+    if (id === loadId) toast(tr('reading'), 0)
   }, 350)
   try {
     const next = await request('list', {
@@ -173,10 +164,11 @@ async function load(path = tab.path, deep = tab.deep, mode = 'refresh', select =
       else if (tab.path == '@gallery') tab.view = 'list'
     }
     data = next
+    localizePlaces()
     tab.path = next.path
     tab.deep = deep
     search.value = deep || tab.filter
-    search.placeholder = 'Поиск: ' + label(tab.path)
+    search.placeholder = tr('searchIn', label(tab.path))
     selected = new Set(select)
     anchor = null
     document.body.classList.toggle('dark', data.settings.dark)
@@ -199,7 +191,7 @@ async function load(path = tab.path, deep = tab.deep, mode = 'refresh', select =
   } finally {
     clearTimeout(wait)
     if (id === loadId) main.inert = false
-    if (id === loadId && $('#toast').textContent === 'Чтение папки…') toast('')
+    if (id === loadId && $('#toast').textContent === tr('reading')) toast('')
   }
 }
 
@@ -209,10 +201,10 @@ function historyGo(key) {
 }
 
 function showNav() {
-  $('#history').innerHTML = btn('back', 'back', 'Назад (Alt+←)', '', tab.back.length ? '' : 'disabled') +
-    btn('forward', 'forward', 'Вперёд (Alt+→)', '', tab.forward.length ? '' : 'disabled') +
-    btn('up', 'up', 'На уровень выше (Alt+↑)', '', tab.deep || !virtual(tab.path) ? '' : 'disabled') + btn(
-      'refresh', 'refresh', 'Обновить (F5)')
+  $('#history').innerHTML = btn('back', 'back', tr('back'), '', tab.back.length ? '' : 'disabled') +
+    btn('forward', 'forward', tr('forward'), '', tab.forward.length ? '' : 'disabled') +
+    btn('up', 'up', tr('up'), '', tab.deep || !virtual(tab.path) ? '' : 'disabled') + btn(
+      'refresh', 'refresh', tr('refreshTip'))
   const crumb = (p, text, ic = '') =>
     `<button data-go="${esc(p)}">${ic?glyph(ic,19):''}<span class="clip">${esc(text)}</span></button>`
   const arrow = icon('next', 13)
@@ -227,7 +219,7 @@ function showNav() {
     const tail = data.crumbs.slice()
     do {
       tail.shift()
-      c.innerHTML = btn('parents', 'more', 'Родительские папки') + arrow +
+      c.innerHTML = btn('parents', 'more', tr('parents')) + arrow +
         tail.map(x => crumb(x.path, label(x.path) || x.name)).join(arrow) + arrow
     } while (c.scrollWidth > c.clientWidth && tail.length > 1)
   }
@@ -294,7 +286,7 @@ function applySidebar() {
   sidebar.hidden = !side
   sidebar.classList.toggle('folded', sidebarCollapsed)
   const expanded = side && !sidebarCollapsed
-  const label = expanded ? 'Свернуть область навигации' : 'Развернуть область навигации'
+  const label = expanded ? tr('collapseNav') : tr('expandNav')
   sideToggle.disabled = false
   sideToggle.innerHTML = icon(expanded ? 'fold' : 'unfold', 19)
   sideToggle.setAttribute('aria-expanded', String(expanded))
@@ -319,7 +311,7 @@ function toggleSidebar() {
   }, 220)
   // Persist separately so changing the panel never reloads the file list.
   request('sidebar', {flag: sidebarCollapsed}).catch(error =>
-    toast('Не удалось сохранить вид панели. ' + error.message))
+    toast(tr('saveNavFailed', error.message)))
 }
 
 function showSide() {
@@ -333,9 +325,10 @@ function showSide() {
       name: label(p),
       icon: placeIcon(p)
     })).join('') +
-    '<hr>' + data.pins.map(p => link(p, false, true)).join('') + '<hr>' + link({
+    (data.pins.length ? '<hr>' + data.pins.map(p => link(p, false, true)).join('') : '') +
+    '<hr>' + link({
       path: '@pc',
-      name: titles['@pc'],
+      name: label('@pc'),
       icon: 'pc'
     }) +
     (collapsed.has('drives') ? '' : data.drives.map(d => link(d, true)).join('')) +
@@ -344,27 +337,27 @@ function showSide() {
       name: label(data.home),
       icon: 'user'
     }, true)
-  $('#options').innerHTML = btn('settings', 'gear', 'Параметры', 'Параметры')
+  $('#options').innerHTML = btn('settings', 'gear', tr('settings'), tr('settings'))
   applySidebar()
 }
 
 function showTools() {
   const oneFile = one(),
     active = selected.size && !chosen().some(protectedPath) ? '' : 'disabled'
-  $('#tools').innerHTML = btn('new', 'new', 'Создать', 'Создать', normal() || tab.path === '@home' ? '' :
+  $('#tools').innerHTML = btn('new', 'new', tr('new'), tr('new'), normal() || tab.path === '@home' ? '' :
       'disabled') + sep +
-    btn('cut', 'cut', 'Вырезать (Ctrl+X)', '', active) + btn('copy', 'copy', 'Копировать (Ctrl+C)', '',
+    btn('cut', 'cut', tr('cutTip'), '', active) + btn('copy', 'copy', tr('copyTip'), '',
       active) +
-    btn('paste', 'paste', 'Вставить (Ctrl+V)', '', clip && normal() ? '' : 'disabled') +
-    btn('rename', 'rename', 'Переименовать (F2)', '', oneFile && !protectedPath(oneFile) ? '' : 'disabled') +
-    btn('star', 'star', 'Избранное', '', oneFile ? data.settings.stars.includes(oneFile.path) ? 'class="on"' :
+    btn('paste', 'paste', tr('pasteTip'), '', clip && normal() ? '' : 'disabled') +
+    btn('rename', 'rename', tr('renameTip'), '', oneFile && !protectedPath(oneFile) ? '' : 'disabled') +
+    btn('star', 'star', tr('favorites'), '', oneFile ? data.settings.stars.includes(oneFile.path) ? 'class="on"' :
       '' : 'disabled') +
-    btn('trash', 'trash', 'В корзину (Delete)', '', active) + sep +
-    btn('sort', 'sort', 'Сортировка', 'Сортировка') + btn('view', 'list', 'Вид', 'Вид') + sep +
-    btn('more', 'more', 'Дополнительно') + space + btn('details', 'details', 'Сведения (Alt+P)', 'Сведения',
+    btn('trash', 'trash', tr('trashTip'), '', active) + sep +
+    btn('sort', 'sort', tr('sort'), tr('sort')) + btn('view', 'list', tr('view'), tr('view')) + sep +
+    btn('more', 'more', tr('more')) + space + btn('details', 'details', tr('detailsTip'), tr('details'),
       details ? 'class="on"' : '')
-  $('#views').innerHTML = btn('list', 'list', 'Таблица', '', tab.view == 'list' ? 'class="on"' : '', 16) +
-    btn('grid', 'grid', 'Значки', '', tab.view == 'grid' ? 'class="on"' : '', 16)
+  $('#views').innerHTML = btn('list', 'list', tr('list'), '', tab.view == 'list' ? 'class="on"' : '', 16) +
+    btn('grid', 'grid', tr('icons'), '', tab.view == 'grid' ? 'class="on"' : '', 16)
 }
 const thumbCache = new Map()
 const thumbs = new IntersectionObserver(entries => {
@@ -404,16 +397,16 @@ function stopMeasuring() {
 function sizeText(f) {
   if (!f.dir) return bytes(f.size)
   if (!measurable(f)) return ''
-  if (f.sizeError) return 'Недоступно'
+  if (f.sizeError) return tr('unavailable')
   if (f.stats) return (f.stats.skipped ? '≥ ' : '') + bytes(f.size)
-  return sizeTask?.file === f ? 'Подсчёт…' : '—'
+  return sizeTask?.file === f ? tr('calculating') : '—'
 }
 
 function sizeHint(f) {
-  if (f.sizeError) return f.sizeError
-  if (!f.stats) return 'Выберите папку для подсчёта размера'
-  return f.size.toLocaleString('ru-RU') + ' байт' +
-    (f.stats.skipped ? ' · Пропущено: ' + f.stats.skipped : '')
+  if (f.sizeError) return errorMessage(f.sizeError)
+  if (!f.stats) return tr('measureHint')
+  return tr('byteCount', f.size.toLocaleString(language)) +
+    (f.stats.skipped ? ' · ' + tr('skipped', f.stats.skipped) : '')
 }
 
 function paintSize(f) {
@@ -444,7 +437,7 @@ function measureFolder(f) {
       f.size = stats.size
     } catch (error) {
       if (sizeTask !== task) return
-      f.sizeError = error.message
+      f.sizeError = error.code || error.message
     }
     sizeTask = null
     paintSize(f)
@@ -466,11 +459,11 @@ function renderFile(f, tile = false) {
   return `<div ${attrs} class="row${cut}"><div class="name">${pic}<span class="clip">${esc(f.name)}</span>${f.link?icon('link',14):''}</div><div class="clip">${esc(info)}</div><div class="clip">${date(f.modified)}</div><div class="clip file-size" ${hint}>${sizeText(f)}</div></div>`
 }
 const columns = () => ({
-  name: 'Имя',
-  [virtual(tab.path) || tab.deep ? 'parent' : 'type']: virtual(tab.path) || tab.deep ? 'Расположение' :
-    'Тип',
-  modified: 'Дата изменения',
-  size: 'Размер'
+  name: tr('name'),
+  [virtual(tab.path) || tab.deep ? 'parent' : 'type']: virtual(tab.path) || tab.deep ? tr('location') :
+    tr('type'),
+  modified: tr('modified'),
+  size: tr('size')
 })
 
 function listing(files) {
@@ -486,13 +479,13 @@ function listing(files) {
   const grid = tab.view === 'grid'
   const head = grid ? '' : '<div class="tablehead">' + Object.entries(columns()).map(([k, v]) =>
     `<button data-sort="${k}">${v}${k===key?icon(tab.desc?'down':'up',12):''}</button>`).join('') + '</div>'
-  const empty = tab.filter || tab.deep ? 'Совпадений нет' : ({
-    '@home': 'Недавних файлов пока нет',
-    '@stars': 'Нет избранных файлов',
-    '@gallery': 'Фотографий пока нет'
-  })[tab.path] || 'Папка пуста'
-  const help = tab.path === '@stars' ? 'Выберите файл или папку и нажмите на звезду.' : tab.path ===
-    '@gallery' ? 'Здесь появятся изображения из папок «Изображения», «Загрузки» и «Рабочий стол».' : ''
+  const empty = tab.filter || tab.deep ? tr('noMatches') : ({
+    '@home': tr('noRecent'),
+    '@stars': tr('noFavorites'),
+    '@gallery': tr('noPhotos')
+  })[tab.path] || tr('empty')
+  const help = tab.path === '@stars' ? tr('favoritesHelp') : tab.path ===
+    '@gallery' ? tr('galleryHelp') : ''
   return head + (files.length ?
     `<div class="${grid?'tiles':'rows'}">${files.map(f=>renderFile(f,grid)).join('')}</div>` :
     `<div class="empty">${glyph(tab.filter||tab.deep?'folder':placeIcon(tab.path),58)}<strong>${empty}</strong>${tab.filter||tab.deep?'':help}</div>`
@@ -519,18 +512,18 @@ function showFiles() {
     .includes(filter)))
   let html = ''
   if (tab.path === '@home' && !tab.deep && !filter) {
-    if (data.pins.length) html += section('quickAccess', 'Быстрый доступ', () => '<div class="tiles quick">' +
+    if (data.pins.length) html += section('quickAccess', tr('quickAccess'), () => '<div class="tiles quick">' +
       data.pins.map(f => renderFile(f, true)).join('') + '</div>')
-    html += section('recent', 'Недавние', () => listing(files))
+    html += section('recent', tr('recent'), () => listing(files))
   } else if (tab.path === '@pc' && !tab.deep && !filter) {
-    html = section('volumes', 'Устройства и диски', () => '<div class="drives">' + data.drives.map(f =>
-      `<div class="drive" data-i="${items.push(f)-1}">${glyph('drive',54)}<div>${esc(f.name)}${f.total?`<div class="meter"><i style="width:${100-100*f.free/f.total}%"></i></div><small>${bytes(f.free)} свободно из ${bytes(f.total)}</small>`:''}</div></div>`
+    html = section('volumes', tr('volumes'), () => '<div class="drives">' + data.drives.map(f =>
+      `<div class="drive" data-i="${items.push(f)-1}">${glyph('drive',54)}<div>${esc(f.name)}${f.total?`<div class="meter"><i style="width:${100-100*f.free/f.total}%"></i></div><small>${tr('freeOf', bytes(f.free), bytes(f.total))}</small>`:''}</div></div>`
       ).join('') + '</div>')
-    html += section('places', 'Папки', () => '<div class="tiles quick">' + data.places.map(f => renderFile(f,
+    html += section('places', tr('folders'), () => '<div class="tiles quick">' + data.places.map(f => renderFile(f,
       true)).join('') + '</div>')
   } else {
-    if (tab.deep) html += '<div class="bar">Результаты поиска ' + btn('cancelSearch', 'close',
-      'Закрыть поиск') + '</div>'
+    if (tab.deep) html += '<div class="bar">' + tr('searchResults') + ' ' + btn('cancelSearch', 'close',
+      tr('closeSearch')) + '</div>'
     else if (virtual(tab.path) && !filter) html += '<div class="sectionTitle">' + esc(label(tab.path)) +
       '</div>'
     html += listing(files)
@@ -555,9 +548,12 @@ function showStatus() {
   const sel = chosen()
   const size = sel.length === 1 && measurable(sel[0]) ? '  ·  ' + sizeText(sel[0]) :
     sel.length && !sel.some(f => f.dir) ? '  ·  ' + bytes(sel.reduce((n, f) => n + f.size, 0)) : ''
-  $('#status').textContent = 'Элементов: ' + items.length + (sel.length ? '　 Выбрано: ' + sel.length + size :
-    '') + (data.limit ? '　 Показана часть результатов' : '') + (data.skipped ? '　 Пропущено: ' + data
-    .skipped : '')
+  $('#status').textContent = [
+    tr('itemCount', items.length),
+    sel.length && tr('selected', sel.length) + size,
+    data.limit && tr('limited'),
+    data.skipped && tr('skipped', data.skipped)
+  ].filter(Boolean).join('\u2003')
 }
 
 function showDetails(f = one()) {
@@ -567,22 +563,22 @@ function showDetails(f = one()) {
   const many = selected.size > 1
   const path = f?.path ?? tab.path
   const pathRow = virtual(path) ? '' :
-    `<dt class="path-label">${many ? 'Текущая папка' : 'Путь'}
-      ${btn('copyPath', 'copy', 'Копировать путь', 'Копировать', '', 15)}
+    `<dt class="path-label">${many ? tr('currentFolder') : tr('path')}
+      ${btn('copyPath', 'copy', tr('copyPath'), tr('copy'), '', 15)}
     </dt><dd id="detailPath"></dd>`
   const pairs = f ? [
-    ['Тип', kind(f)],
-    ['Размер', f.sizeError || sizeText(f)],
-    ['Содержимое', f.stats && `Файлов: ${f.stats.files} · Папок: ${f.stats.folders}`],
-    ['Неполный подсчёт', f.stats?.skipped && 'Пропущено: ' + f.stats.skipped],
-    ['Дата изменения', date(f.modified)],
-    ['Свободно', f.free && bytes(f.free)]
+    [tr('type'), kind(f)],
+    [tr('size'), f.sizeError ? errorMessage(f.sizeError) : sizeText(f)],
+    [tr('contents'), f.stats && tr('counts', f.stats.files, f.stats.folders)],
+    [tr('partial'), f.stats?.skipped && tr('skipped', f.stats.skipped)],
+    [tr('modified'), date(f.modified)],
+    [tr('free'), f.free && bytes(f.free)]
   ] : [
-    ['Элементов', selected.size || items.length]
+    [tr('items'), selected.size || items.length]
   ]
-  pane.innerHTML = '<div class="bar">Сведения' + btn('details', 'close', 'Закрыть', '', '', 14) +
+  pane.innerHTML = '<div class="bar">' + tr('details') + btn('details', 'close', tr('close'), '', '', 14) +
     '</div><div class="preview">' + (f ? fileIcon(f, 120) : glyph(many ? 'folder' : placeIcon(tab.path),
-    106)) + '</div><h3>' + esc(f?.name || (many ? 'Выбрано: ' + selected.size : label(tab.path))) +
+    106)) + '</div><h3>' + esc(f?.name || (many ? tr('selected', selected.size) : label(tab.path))) +
     '</h3><dl>' + pathRow + pairs.filter(x => x[1]).map(([k, v]) =>
       '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>'
   if (pathRow) $('#detailPath').textContent = path

@@ -529,6 +529,7 @@ dependencies = [
  "base64",
  "dirs",
  "fs2",
+ "gtk",
  "image",
  "libc",
  "objc2",

@@ -26,7 +26,7 @@ fn child(folder: &Path, name: &str) -> Result<PathBuf> {
         || !matches!(parts.next(), Some(Component::Normal(_)))
         || parts.next().is_some()
     {
-        return Err("Введите имя без разделителей пути.".into());
+        return Err("errName".into());
     }
     Ok(folder.join(name))
 }
@@ -78,7 +78,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         #[cfg(unix)]
         std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
         #[cfg(windows)]
-        return Err("Копирование ссылок недоступно.".into());
+        return Err("errLink".into());
     } else if meta.is_dir() {
         fs::create_dir(to)?;
         for child in fs::read_dir(from)? {
@@ -92,19 +92,19 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         io::copy(&mut input, &mut output)?;
         output.set_permissions(meta.permissions())?;
     } else {
-        return Err("Невозможно скопировать специальный файл.".into());
+        return Err("errSpecial".into());
     }
     Ok(())
 }
 
-fn transfer(src: &Path, folder: &Path, moving: bool) -> Result<PathBuf> {
-    let file = src.file_name().ok_or("Нельзя перемещать корневую папку")?;
+fn transfer(src: &Path, folder: &Path, moving: bool, copy_suffix: &str) -> Result<PathBuf> {
+    let file = src.file_name().ok_or("errRoot")?;
     let mut dest = folder.join(file);
     if moving && dest == src {
         return Ok(dest);
     }
     if src.symlink_metadata()?.is_dir() && folder.canonicalize()?.starts_with(src.canonicalize()?) {
-        return Err("Нельзя поместить папку внутрь неё самой.".into());
+        return Err("errNested".into());
     }
     if moving {
         rename_exclusive(src, &dest)?;
@@ -126,7 +126,7 @@ fn transfer(src: &Path, folder: &Path, moving: bool) -> Result<PathBuf> {
             } else {
                 format!(" ({n})")
             };
-            dest = folder.join(format!("{stem} — копия{suffix}{ext}"));
+            dest = folder.join(format!("{stem} — {copy_suffix}{suffix}{ext}"));
             n += 1;
         }
         copy_tree(src, &dest)?;
@@ -187,9 +187,12 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
                 record_open(s, file);
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         "openWith" => {
             let file = PathBuf::from(r.path);
+            #[cfg(target_os = "linux")]
+            crate::linux::open_with(&file, &r.name)?;
+            #[cfg(target_os = "macos")]
             crate::macos::open_with(&file, r.name.as_ref())?;
             record_open(s, file);
         }
@@ -204,6 +207,13 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
             if r.flag {
                 list.push(path)
             }
+        }
+        "language" => {
+            let language: crate::i18n::Language = serde_json::from_value(json!(r.name))?;
+            if language.code() != r.name {
+                return Err("errLanguage".into());
+            }
+            s.language = language;
         }
         "hidden" => s.hidden = r.flag,
         "dark" => s.dark = r.flag,
@@ -220,7 +230,7 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
         }
         "rename" => {
             let file = resolve(&r.path)?;
-            let dest = child(file.parent().ok_or("Нет родительской папки")?, &r.name)?;
+            let dest = child(file.parent().ok_or("errParent")?, &r.name)?;
             if file != dest {
                 rename_exclusive(&file, &dest)?;
                 s.remap(&file, Some(&dest));
@@ -230,7 +240,7 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
         "paste" => {
             let folder = resolve(&r.path)?;
             for src in r.paths {
-                let dest = transfer(&src, &folder, r.flag)?;
+                let dest = transfer(&src, &folder, r.flag, s.language.text("copySuffix"))?;
                 if r.flag {
                     s.remap(&src, Some(&dest))
                 }
@@ -251,13 +261,13 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
                     || path.parent().is_none()
                     || Some(&path) == dirs::home_dir().as_ref()
                 {
-                    return Err("Защищённая папка".into());
+                    return Err("errProtected".into());
                 }
                 context.delete(&path)?;
                 s.remap(&path, None);
             }
         }
-        _ => return Err("Неизвестная команда".into()),
+        _ => return Err("errCommand".into()),
     }
     Ok(json!(changed))
 }

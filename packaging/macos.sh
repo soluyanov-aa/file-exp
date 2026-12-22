@@ -35,6 +35,11 @@ fi
 app="$bundle/Contents"
 mkdir -p "$app/MacOS" "$app/Resources" target/Explorer.iconset
 cp packaging/Info.plist "$app/"
+for localization in packaging/*.lproj; do
+  dir="$app/Resources/$(basename "$localization")"
+  mkdir -p "$dir"
+  cp "$localization/InfoPlist.strings" "$dir/"
+done
 cp "$binary" "$app/MacOS/file-exp.new"
 strip -S "$app/MacOS/file-exp.new"
 mv "$app/MacOS/file-exp.new" "$app/MacOS/file-exp"
