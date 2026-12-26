@@ -1,3 +1,5 @@
 "NSDownloadsFolderUsageDescription" = "用于在“下载”文件夹和主页中显示文件。";
 "NSDesktopFolderUsageDescription" = "用于在“桌面”文件夹和主页中显示文件。";
 "NSDocumentsFolderUsageDescription" = "用于在“文档”文件夹和主页中显示文件。";
+"NSLocalNetworkUsageDescription" = "在局域网中查找电脑并连接到共享文件夹。";
+"NSNetworkVolumesUsageDescription" = "浏览和管理已连接的网络驱动器上的文件。";

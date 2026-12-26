@@ -424,14 +424,6 @@ aside .sub {
   padding-left: 37px
 }
 
-#options {
-  padding-top: 5px
-}
-
-#options button {
-  padding-left: 24px
-}
-
 @media (prefers-reduced-motion: no-preference) {
   #sidebar.can-animate {
     transition: width 170ms cubic-bezier(.2, .7, .2, 1)
@@ -1110,10 +1102,6 @@ main {
     height: 16px
   }
 
-  #options {
-    padding-top: 2px
-  }
-
   #details {
     top: 128px;
     bottom: 28px
@@ -1209,4 +1197,115 @@ main {
 
 #crumbs button {
   max-width: min(220px, 23vw)
+}
+
+.connections .bar {
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0 20px
+}
+
+.connections h2 {
+  flex: 1;
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0
+}
+
+.connections .bar button {
+  padding: 0 14px;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 500;
+  background: #066ec8;
+  color: white
+}
+
+.connections .bar button:hover {
+  background: #07599f
+}
+
+.connections h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 20px 0 8px
+}
+
+.connection-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr));
+  gap: 8px
+}
+
+.connection {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--line);
+  padding-right: 6px;
+  border-radius: 7px
+}
+
+.connection:hover {
+  background: var(--hover)
+}
+
+.connection.sel {
+  background: var(--active)
+}
+
+.connection > :first-child {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  height: 62px;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 0 12px;
+  gap: 12px;
+  background: transparent
+}
+
+.connection small {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis
+}
+
+.connection > :first-child + button:hover {
+  background: var(--line)
+}
+
+.network-message {
+  color: var(--muted);
+  max-width: 520px;
+  line-height: 1.5
+}
+
+.server-dialog p {
+  margin: 8px 0 15px;
+  color: var(--muted);
+  font-size: 13px
+}
+
+.server-dialog input {
+  margin-top: 6px
+}
+
+.server-dialog input[type=checkbox] {
+  width: 15px;
+  height: 15px;
+  margin: 0 3px 0 0;
+  vertical-align: middle;
+  accent-color: var(--blue)
+}
+
+.phone-preview img,
+.phone-preview pre {
+  max-width: 100%;
+  max-height: 60vh;
+  overflow: auto;
+  user-select: text
 }

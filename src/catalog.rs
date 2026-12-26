@@ -31,6 +31,7 @@ pub struct Settings {
     pub pins: Vec<PathBuf>,
     pub stars: Vec<PathBuf>,
     pub recent: Vec<PathBuf>,
+    pub servers: Vec<String>,
     pub hidden: bool,
     pub compact: bool,
     pub dark: bool,
@@ -48,6 +49,7 @@ impl Default for Settings {
                 .collect(),
             stars: vec![],
             recent: vec![],
+            servers: vec![],
             hidden: false,
             compact: false,
             dark: false,
@@ -111,6 +113,26 @@ struct Entry {
     icon: &'static str,
 }
 
+pub fn file_icon(ext: &str, name: &str) -> &'static str {
+    match ext {
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" => "image",
+        "heic" | "svg" | "tiff" | "avif" => "photo",
+        "mp4" | "m4v" | "mov" | "mkv" | "avi" | "webm" => "film",
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" => "audio",
+        "doc" | "docx" | "odt" | "rtf" | "pages" => "word",
+        "xlsx" | "xls" | "ods" | "csv" | "numbers" => "sheet",
+        "pptx" | "ppt" | "key" => "slides",
+        "zip" | "tar" | "rar" | "7z" | "gz" | "xz" | "bz2" => "zip",
+        "pdf" => "pdf",
+        "dmg" | "iso" | "pkg" | "exe" | "msi" => "package",
+        "rs" | "toml" | "html" | "js" | "css" | "sh" | "py" | "ts" | "json" | "xml" | "cpp"
+        | "h" | "go" | "yaml" => "code",
+        "txt" | "md" | "log" => "text",
+        _ if name == "Makefile" => "code",
+        _ => "file",
+    }
+}
+
 fn entry(path: PathBuf, known: &[(PathBuf, &'static str, &'static str)]) -> Option<Entry> {
     let name = path.file_name()?.to_str()?.to_owned();
     let meta = path.symlink_metadata().ok()?;
@@ -127,23 +149,7 @@ fn entry(path: PathBuf, known: &[(PathBuf, &'static str, &'static str)]) -> Opti
     let icon = if dir {
         known.iter().find(|p| p.0 == path).map_or("folder", |p| p.2)
     } else {
-        match ext.as_str() {
-            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" => "image",
-            "heic" | "svg" | "tiff" | "avif" => "photo",
-            "mp4" | "m4v" | "mov" | "mkv" | "avi" | "webm" => "film",
-            "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" => "audio",
-            "doc" | "docx" | "odt" | "rtf" | "pages" => "word",
-            "xlsx" | "xls" | "ods" | "csv" | "numbers" => "sheet",
-            "pptx" | "ppt" | "key" => "slides",
-            "zip" | "tar" | "rar" | "7z" | "gz" | "xz" | "bz2" => "zip",
-            "pdf" => "pdf",
-            "dmg" | "iso" | "pkg" | "exe" | "msi" => "package",
-            "rs" | "toml" | "html" | "js" | "css" | "sh" | "py" | "ts" | "json" | "xml" | "cpp"
-            | "h" | "go" | "yaml" => "code",
-            "txt" | "md" | "log" => "text",
-            _ if name == "Makefile" => "code",
-            _ => "file",
-        }
+        file_icon(&ext, &name)
     };
     Some(Entry {
         parent: path.parent().map(Path::to_owned),
@@ -225,7 +231,7 @@ pub fn resolve(s: &str) -> Result<PathBuf> {
     Ok(std::path::absolute(path)?)
 }
 
-fn volumes(home: &Path) -> Vec<Value> {
+pub fn volumes(home: &Path) -> Vec<Value> {
     #[cfg(windows)]
     let roots = ('A'..='Z')
         .map(|c| PathBuf::from(format!("{c}:\\")))
@@ -233,14 +239,12 @@ fn volumes(home: &Path) -> Vec<Value> {
         .collect::<Vec<_>>();
     #[cfg(target_os = "linux")]
     let roots = crate::linux::volume_roots();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    let roots = vec![PathBuf::from("/")];
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let roots = {
         let mut roots = vec![PathBuf::from("/")];
-        let base = if cfg!(target_os = "macos") {
-            "/Volumes"
-        } else {
-            "/mnt"
-        };
+        let base = "/mnt";
         for f in fs::read_dir(base).into_iter().flatten().flatten() {
             if f.path().is_dir() && !f.path().is_symlink() {
                 roots.push(f.path());
@@ -248,7 +252,7 @@ fn volumes(home: &Path) -> Vec<Value> {
         }
         roots
     };
-    roots
+    let drives = roots
         .into_iter()
         .map(|root| {
             let target = if cfg!(target_os = "macos") && root == Path::new("/") {
@@ -272,7 +276,13 @@ fn volumes(home: &Path) -> Vec<Value> {
             json!({"path":root,"name":name,"nameKey":name_key,"dir":true,"icon":"drive",
                "free":fs2::available_space(target).ok(),"total":fs2::total_space(target).ok()})
         })
-        .collect()
+        .collect::<Vec<_>>();
+    #[cfg(target_os = "macos")]
+    let drives = drives
+        .into_iter()
+        .chain(crate::network::volumes())
+        .collect();
+    drives
 }
 
 // Breadth first, without descending into aliases or traversing a symlink cycle.
@@ -385,6 +395,10 @@ pub fn list(s: &Settings, location: &str, search: &str) -> Result<Value> {
             .collect();
             walk(roots, true, s.hidden, &query, true)?
         }
+        #[cfg(target_os = "macos")]
+        "@network" => (vec![], false, 0),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        "@devices" => (vec![], false, 0),
         "@pc" if query.is_empty() => (vec![], false, 0),
         "@pc" => walk(vec![home.clone()], true, s.hidden, &query, false)?,
         _ => {

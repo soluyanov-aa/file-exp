@@ -208,6 +208,15 @@ pub fn apply(s: &mut Settings, r: Request) -> Result<Value> {
                 list.push(path)
             }
         }
+        #[cfg(target_os = "macos")]
+        "server" => {
+            let address = crate::network::server_url(&r.path)?.to_string();
+            s.servers.retain(|url| url != &address);
+            if r.flag {
+                s.servers.insert(0, address);
+            }
+            return Ok(json!(s.servers));
+        }
         "language" => {
             let language: crate::i18n::Language = serde_json::from_value(json!(r.name))?;
             if language.code() != r.name {

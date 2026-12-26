@@ -1,3 +1,5 @@
 "NSDownloadsFolderUsageDescription" = "Для просмотра файлов в Загрузках и на главной странице.";
 "NSDesktopFolderUsageDescription" = "Для просмотра файлов на Рабочем столе и на главной странице.";
 "NSDocumentsFolderUsageDescription" = "Для просмотра файлов в Документах и на главной странице.";
+"NSLocalNetworkUsageDescription" = "Для поиска компьютеров и подключения к общим папкам в локальной сети.";
+"NSNetworkVolumesUsageDescription" = "Для просмотра и изменения файлов на подключённых сетевых дисках.";

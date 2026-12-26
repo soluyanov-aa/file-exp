@@ -12,6 +12,9 @@ function errorMessage(code) {
 
 // Only the built-in places have translation keys. Never translate user filenames.
 function localizePlaces() {
+  if (phonePath(data.path)) {
+    for (const f of data.items) if (f.nameKey) f.name = tr(f.nameKey)
+  }
   for (const place of [...data.places, ...data.pins, ...data.drives]) {
     if (place.nameKey) place.name = tr(place.nameKey)
   }

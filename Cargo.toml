@@ -15,6 +15,17 @@ open = "5"
 fs2 = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "installation_proxy"] }
+mtp-rs = { version = "0.43.1", features = ["unstable-raw"] }
+nusb = "0.2.5"
+plist = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+tempfile = "3"
+
+[dev-dependencies]
+mtp-rs = { version = "0.43.1", features = ["virtual-device"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -22,12 +33,14 @@ libc = "0.2"
 gtk = "0.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+url = "2.5"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSApplication", "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSPasteboard",
     "NSResponder", "NSSavePanel", "NSWindow", "NSWorkspace",
 ] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSFileManager", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSFileManager", "NSNetServices", "NSRunLoop", "NSString", "NSURL", "NSValue"] }
 
 # The macOS packaging step strips the finished executable using the system tools.
 [profile.release.package.file-exp]

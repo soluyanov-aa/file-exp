@@ -33,7 +33,7 @@ function ask(title, action, value, body = '') {
 }
 
 function protectedPath(f) {
-  return f?.icon === 'drive' || f?.path === data.home || data.places.some(x => x.path === f?.path) ||
+  return phonePath(f?.path) || f?.path?.startsWith('@usb:') || f?.icon === 'drive' || f?.path === data.home || data.places.some(x => x.path === f?.path) ||
     data.drives.some(x => x.path === f?.path) || tab.path === '@home' && data.settings.pins.includes(f?.path)
 }
 async function mutate(op, args, success = '') {
@@ -41,7 +41,7 @@ async function mutate(op, args, success = '') {
   working = true
   let select = []
   try {
-    if (op === 'paste') toast(tr('processing'), 0)
+    if (op === 'paste' || op === 'phoneCopy') toast(tr('processing'), 0)
     select = await request(op, args)
     if (op === 'paste' && args.flag) clip = null
     if (op === 'new' && tab.path === '@home') await load(args.path, '', 'go', select)
@@ -97,6 +97,8 @@ async function openWith(f) {
 
 function openItem(f, extra = false) {
   if (!f) return
+  if (f.device) return openDevice(f, extra)
+  if (f.phone && !f.dir) return openPhoneFile(f)
   if (f.dir) return extra ? newTab(f.path) : go(f.path)
   return openFile(f)
 }
@@ -117,6 +119,14 @@ function choose(index, shift = false, toggle = false) {
 let menuFile = null
 
 function context(e, f) {
+  if (f?.phone || f?.device) {
+    return popup(e, [
+      selected.size === 1 && (f.phone || f.files) && option('open', 'open', f.device ? tr('phoneFiles') : tr('open'), 'Enter'),
+      selected.size === 1 && f.dir && option('openTab', 'plus', tr('openTab')),
+      f.phone && chosen().every(item => !item.dir) && option('copy', 'copy', tr('copy'), 'Ctrl+C'),
+      option('details', 'details', details ? tr('hideDetails') : tr('showDetails'), 'Alt+P'),
+      option('refresh', 'refresh', tr('refresh'), 'F5')], true)
+  }
   menuFile = f
   const has = !!f,
     only = selected.size <= 1,
@@ -124,12 +134,15 @@ function context(e, f) {
   const pin = f?.dir && data.settings.pins.includes(f.path)
   const star = has && data.settings.stars.includes(f.path)
   popup(e, [
+    hasNetwork && !has && tab.path === '@network' && option('connect', 'link', tr('connectServer'), '⌘K'),
     has && only && option('open', 'open', tr('open'), 'Enter'),
     desktopActions && has && !f.dir && only &&
       option('openWith', 'application', tr('openWith')),
     f?.dir && only && option('openTab', 'plus', tr('openTab')),
     desktopActions && only && (has ? f.dir : normal()) &&
       option('terminal', 'terminal', tr('terminal')),
+    only && data.drives.some(d => d.network && d.path === f?.path) &&
+      option('disconnect', 'eject', tr('disconnect')),
     measurable(f) && only && option('folderSize', 'details', tr('folderSize')),
     has && only && f.parent && option('location', 'folder', tr('openLocation')),
     has && '<hr>',
@@ -162,7 +175,9 @@ async function action(a, e) {
   if (['min', 'max', 'close'].includes(a)) return frame(a)
   if (!data) return
   const settings = data.settings
-  if (['cut', 'copy', 'rename', 'trash'].includes(a) && (!paths.length || paths.some(p => protectedPath({
+  const phoneCopy = a === 'copy' && phonePath(tab.path) && paths.length &&
+    chosen().length === paths.length && chosen().every(item => item.phone && !item.dir)
+  if (!phoneCopy && ['cut', 'copy', 'rename', 'trash'].includes(a) && (!paths.length || paths.some(p => protectedPath({
       path: p
     })))) return
   switch (a) {
@@ -178,6 +193,21 @@ async function action(a, e) {
       return load(tab.path, tab.deep, 'refresh', [...selected])
     case 'open':
       return openItem(f)
+    case 'deviceOpen': {
+      const d = deviceRows().find(d => d.path === e.target.closest('[data-device]').dataset.device)
+      if (d) return openDevice(d, e.metaKey || e.ctrlKey)
+      return
+    }
+    case 'deviceInfo':
+      return deviceInfo(e.target.closest('[data-device]').dataset.device)
+    case 'connect':
+      return serverDialog()
+    case 'server':
+      return serverDialog(e.target.closest('[data-url]').dataset.url)
+    case 'forgetServer':
+      return saveServer(e.target.closest('[data-url]').dataset.url, false)
+    case 'disconnect':
+      return disconnectDrive(e?.target.closest('[data-path]')?.dataset.path ?? f?.path)
     case 'openWith':
       return openWith(f)
     case 'terminal':
@@ -209,6 +239,7 @@ async function action(a, e) {
       showDetails();
       showTools();
       break
+    case 'devices':
     case 'drives':
     case 'quickAccess':
     case 'recent':
@@ -255,13 +286,14 @@ async function action(a, e) {
     case 'cut':
       clip = {
         paths,
+        phone: phoneCopy,
         cut: a === 'cut'
       }
       showFiles();
       toast(tr(clip.cut ? 'readyToMove' : 'copied', paths.length));
       break
     case 'paste':
-      if (clip && normal()) return mutate('paste', {
+      if (clip && normal()) return mutate(clip.phone ? 'phoneCopy' : 'paste', {
         paths: clip.paths,
         path: tab.path,
         flag: clip.cut
@@ -269,7 +301,7 @@ async function action(a, e) {
       break
     case 'pin':
     case 'star': {
-      if (!f) return
+      if (!f || f.phone || f.device) return
       const flag = !settings[a + 's'].includes(f.path)
       return mutate(a, {
         path: f.path,
@@ -296,8 +328,8 @@ async function action(a, e) {
     case 'more':
       return popup(e, [option('all', 'check', tr('selectAll'), 'Ctrl+A'), option('invert', 'list',
         tr('invert')), option('pin', 'pin', settings.pins.includes(f?.path) ?
-        tr('unpin') : tr('pin'), '', !!f?.dir), '<hr>', option('settings', 'gear',
-        tr('settings'))])
+        tr('unpin') : tr('pin'), '', !!f?.dir && !f.phone), hasNetwork && '<hr>',
+        hasNetwork && option('connect', 'link', tr('connectServer'), '⌘K')])
     case 'settings':
       return popup(e, [checked('dark', tr('dark'), settings.dark), checked('hidden', tr('hidden'),
         settings.hidden), checked('compact', tr('compact'), settings.compact), checked('side',
@@ -378,6 +410,7 @@ document.onmousedown = e => {
       row = e.target.closest('[data-i]')
     if (t) closeTab(tabs[t.dataset.tab])
     else if (p) newTab(p.dataset.go)
+    else if (row && items[row.dataset.i].device && items[row.dataset.i].files) openDevice(items[row.dataset.i], true)
     else if (row && items[row.dataset.i].dir) newTab(items[row.dataset.i].path)
     e.preventDefault()
   }
@@ -402,7 +435,7 @@ document.onclick = e => {
 }
 main.ondblclick = e => {
   const row = e.target.closest('[data-i]')
-  if (row) openItem(items[row.dataset.i])
+  if (row && !e.target.closest('button')) openItem(items[row.dataset.i])
 }
 search.oninput = () => {
   if (!data) return
@@ -415,7 +448,7 @@ search.oninput = () => {
 }
 search.onkeydown = e => {
   if (e.key === 'Enter') {
-    load(tab.path, search.value.trim(), 'go')
+    if (!phonePath(tab.path) && tab.path !== '@network' && tab.path !== '@devices') load(tab.path, search.value.trim(), 'go')
     search.blur()
   }
   if (e.key === 'Escape') {
@@ -445,6 +478,13 @@ document.onkeydown = e => {
     return frame('close')
   }
   if (!data) return
+  if (hasNetwork && cmd && e.code === 'KeyK') {
+    e.preventDefault()
+    menu.hidden = true
+    menuFile = null
+    if (!e.repeat) return e.shiftKey ? go('@network') : serverDialog()
+    return
+  }
   if (cmd && e.code === 'KeyB' && !e.shiftKey && !e.altKey) {
     e.preventDefault()
     menu.hidden = true

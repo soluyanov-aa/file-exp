@@ -1,3 +1,5 @@
 "NSDownloadsFolderUsageDescription" = "Show files from Downloads in this folder and on the Home page.";
 "NSDesktopFolderUsageDescription" = "Show files from your Desktop in this folder and on the Home page.";
 "NSDocumentsFolderUsageDescription" = "Show files from Documents in this folder and on the Home page.";
+"NSLocalNetworkUsageDescription" = "Find computers and connect to shared folders on your local network.";
+"NSNetworkVolumesUsageDescription" = "Browse and manage files on mounted network drives.";

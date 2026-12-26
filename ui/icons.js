@@ -7,6 +7,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
   "'": '&#39;'
 } [c]))
 const strokes = {
+  eject: 'M3 15 12 4l9 11ZM4 20h16',
   back: 'M20 12H4m7-7-7 7 7 7',
   forward: 'M4 12h16m-7-7 7 7-7 7',
   up: 'M12 20V4m-7 7 7-7 7 7',
@@ -77,9 +78,14 @@ const badges = {
   music: '<path d="M17 15q0-5 5-6l31-7q5-1 5 4v38c0 12-22 16-22 4 0-7 8-11 15-10V18l-27 6v28c0 12-22 16-22 4 0-7 8-11 15-10Z" fill="url(#gred)" stroke="#d82858"/>',
   video: '<rect x="3" y="8" width="58" height="48" rx="7" fill="url(#gviolet)"/><path d="M25 21v22l19-11Z" fill="white"/><path d="M9 14h46M9 50h46" stroke="#ede2ff" stroke-width="4" stroke-dasharray="6 5"/>',
 }
+const phone = '<rect x="14" y="2" width="36" height="60" rx="8" fill="#263e60"/><rect x="17" y="5" width="30" height="54" rx="5" fill="url(#gblue)"/><path d="M17 40Q26 26 47 21v33q0 5-5 5H22q-5 0-5-5Z" fill="#3441bc" opacity=".58"/><rect x="26" y="6" width="12" height="4" rx="2" fill="#263e60"/><path d="M26 55h12" stroke="white" stroke-width="2.5" stroke-linecap="round"/>'
 const art = {
+  phone,
+  devices: '<rect x="2" y="5" width="45" height="53" rx="6" fill="#355373"/><rect x="5" y="8" width="39" height="47" rx="3" fill="url(#gviolet)"/><g transform="translate(24 15) scale(.77)">' + phone + '</g>',
+  usb: '<rect x="19" y="2" width="26" height="23" rx="2" fill="url(#gsteel)"/><path d="M25 7v7m14-7v7" stroke="#304462" stroke-width="5"/><path d="M11 20h42v16q0 11-13 13v13H24V49Q11 47 11 36Z" fill="url(#gteal)"/><circle cx="32" cy="34" r="5" fill="#d5fff9"/>',
   ...badges,
   pc: monitor,
+  network: '<circle cx="32" cy="32" r="30" fill="url(#gteal)"/><g stroke="#e8faff" stroke-width="3.3"><ellipse cx="32" cy="32" rx="14" ry="28"/><path d="M4 32h56M9 15q23 10 46 0M9 49q23-10 46 0"/></g>',
   home: '<path d="M9 26 32 7 55 26v28q0 5-5 5H14q-5 0-5-5Z" fill="url(#gblue)"/><path d="M3 29 29 5q3-3 6 0l26 24q3 7-5 7L32 14 8 36q-8 0-5-7" fill="#2458b5"/><path d="M25 59V41q0-3 3-3h8q3 0 3 3v18Z" fill="#effaff"/>',
   stars: '<path d="M28 6q4-8 8 0l7 14 15 2q8 1 2 7L49 40l3 16q1 7-6 4l-14-8-14 8q-7 3-6-4l3-16L4 29q-6-6 2-7l15-2Z" fill="url(#ggold)"/>',
   gallery: '<rect x="1" y="6" width="49" height="44" rx="8" fill="#9e68ed" transform="rotate(-9 26 28)"/><g transform="translate(7 9) scale(.91)">' +
@@ -118,6 +124,7 @@ const docColors = {
 }
 
 function fileIcon(f, size) {
+  if (f.device) return glyph(f.icon, size)
   if (f.dir) return f.icon == 'drive' ? glyph('drive', size) : folder(f.icon, size)
   const k = ({
     film: 'video',

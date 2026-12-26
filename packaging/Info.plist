@@ -14,4 +14,7 @@
 <key>NSDownloadsFolderUsageDescription</key><string>Для просмотра файлов в Загрузках и на главной странице.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Для просмотра файлов на Рабочем столе и на главной странице.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Для просмотра файлов в Документах и на главной странице.</string>
+<key>NSBonjourServices</key><array><string>_smb._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Для поиска компьютеров и подключения к общим папкам в локальной сети.</string>
+<key>NSNetworkVolumesUsageDescription</key><string>Для просмотра и изменения файлов на подключённых сетевых дисках.</string>
 </dict></plist>

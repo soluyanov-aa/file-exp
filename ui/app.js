@@ -44,13 +44,15 @@ window.onerror = (msg, url, line) => toast(msg + ' · ' + line, 8000)
 const titles = {
   '@home': 'home',
   '@pc': 'pc',
+  '@network': 'network',
+  '@devices': 'devices',
   '@stars': 'favorites',
   '@gallery': 'gallery'
 }
 const virtual = path => !!titles[path]
-const label = path => virtual(path) ? tr(titles[path]) : data?.places.find(f => f.path == path)?.name || data?.drives.find(f => f
+const label = path => phonePath(path) ? phoneTitle(path) : virtual(path) ? tr(titles[path]) : data?.places.find(f => f.path == path)?.name || data?.drives.find(f => f
   .path == path)?.name || path?.split(/[\\/]/).filter(Boolean).pop() || path
-const placeIcon = path => virtual(path) ? path.slice(1) : data?.places.find(f => f.path == path)?.icon || data
+const placeIcon = path => phonePath(path) ? (path.includes('/') ? 'folder' : 'phone') : virtual(path) ? path.slice(1) : data?.places.find(f => f.path == path)?.icon || data
   ?.drives.find(f => f.path == path)?.icon || 'folder'
 const btn = (a, ic, title, text = '', extra = '', size = 18) =>
   `<button data-act="${a}" title="${esc(title)}" aria-label="${esc(title)}" ${extra}>${ic?icon(ic,size):''}${text?'<span>'+esc(text)+'</span>':''}${['new','sort','view'].includes(a)?icon('down',12):''}</button>`
@@ -84,7 +86,7 @@ const main = $('main'),
   dialog = $('#dialog')
 const chosen = () => items.filter(f => selected.has(f.path))
 const one = () => selected.size === 1 ? chosen()[0] : null
-const normal = () => !virtual(tab.path) && !tab.deep
+const normal = () => !phonePath(tab.path) && !virtual(tab.path) && !tab.deep
 
 function newTab(path = '@home') {
   const t = {
@@ -123,7 +125,7 @@ function closeTab(t) {
 
 function showTabs() {
   $('#tabs').innerHTML = tabs.map((t, i) =>
-    `<div class="tab ${tab===t?'current':''}" data-tab="${i}" title="${esc(virtual(t.path) ? label(t.path) : t.path)}">${glyph(placeIcon(t.path),19)}<span class="clip">${esc(label(t.path))}</span>${btn('closeTab','close',tr('closeTab'),'','',13)}</div>`
+    `<div class="tab ${tab===t?'current':''}" data-tab="${i}" title="${esc(phonePath(t.path) ? phoneDisplay(t.path) : virtual(t.path) ? label(t.path) : t.path)}">${glyph(placeIcon(t.path),19)}<span class="clip">${esc(label(t.path))}</span>${btn('closeTab','close',tr('closeTab'),'','',13)}</div>`
     ).join('')
   $('.tab.current')?.scrollIntoView({
     block: 'nearest',
@@ -142,7 +144,7 @@ async function load(path = tab.path, deep = tab.deep, mode = 'refresh', select =
     if (id === loadId) toast(tr('reading'), 0)
   }, 350)
   try {
-    const next = await request('list', {
+    const next = phonePath(path) ? await phoneList(path) : await request('list', {
       path,
       name: deep
     })
@@ -165,6 +167,14 @@ async function load(path = tab.path, deep = tab.deep, mode = 'refresh', select =
     }
     data = next
     localizePlaces()
+    if (next.path === '@network') discoverServers()
+    if (next.path === '@devices' || deviceState === 'reading') refreshDevices()
+    const share = networkDrive(next.path)
+    if (share) {
+      data.crumbs = data.crumbs.slice(data.crumbs.findIndex(c => c.path === share.path))
+      data.crumbs.unshift({path: '@network'})
+      if (next.path === share.path) data.parent = '@network'
+    }
     tab.path = next.path
     tab.deep = deep
     search.value = deep || tab.filter
@@ -187,7 +197,7 @@ async function load(path = tab.path, deep = tab.deep, mode = 'refresh', select =
       if (path !== '@home') await load('@home', '', 'go')
       else $('#files').textContent = e.message
     }
-    toast(e.message)
+    toast(e.message, phonePath(path) ? 7500 : 3000)
   } finally {
     clearTimeout(wait)
     if (id === loadId) main.inert = false
@@ -209,9 +219,10 @@ function showNav() {
     `<button data-go="${esc(p)}">${ic?glyph(ic,19):''}<span class="clip">${esc(text)}</span></button>`
   const arrow = icon('next', 13)
   const c = $('#crumbs')
+  const root = phonePath(tab.path) ? '@devices' : networkDrive(tab.path) ? '@network' : '@pc'
   c.innerHTML = virtual(tab.path) ? crumb(tab.path, '', placeIcon(tab.path)) + arrow + crumb(tab.path, label(
       tab.path)) + arrow :
-    crumb('@pc', '', 'pc') + arrow + data.crumbs.map(x => crumb(x.path, label(x.path) || x.name)).join(
+    crumb(root, '', placeIcon(root)) + arrow + data.crumbs.map(x => crumb(x.path, label(x.path) || x.name)).join(
     arrow) + arrow
   // Collapse whole path components instead of cutting through a folder name.
   if (!virtual(tab.path) && !address.hidden) return
@@ -228,7 +239,7 @@ function showNav() {
 function editAddress() {
   $('#crumbs').hidden = true
   address.hidden = false
-  address.value = virtual(tab.path) ? data.home : tab.path
+  address.value = virtual(tab.path) || phonePath(tab.path) ? data.home : tab.path
   address.focus();
   address.select()
 }
@@ -243,8 +254,12 @@ window.onresize = () => {
 address.onkeydown = e => {
   if (e.key === 'Escape') address.blur()
   if (e.key === 'Enter') {
-    go(address.value);
+    const value = address.value
     address.blur()
+    if (hasNetwork && /^(?:[a-z]+:\/\/|\\\\)/i.test(value.trim())) {
+      address.value = ''
+      connectServer(value)
+    } else go(value)
   }
 }
 $('#address').onclick = e => {
@@ -318,7 +333,10 @@ function showSide() {
   sidebarCollapsed ??= data.settings.sidebar_collapsed
 
   function link(f, sub = false, pin = false) {
-    return `<button data-go="${esc(f.path)}" class="${tab.path===f.path?'on ':''}${sub?'sub':''}" aria-label="${esc(f.name)}">${f.path=='@pc'?'<span class="arrow" data-act="drives">'+icon(collapsed.has('drives')?'next':'down',12)+'</span>':''}${glyph(f.icon,20)}<span class="clip">${esc(f.name)}</span>${pin?'<span class="pin">'+icon('pin',14)+'</span>':''}</button>`
+    const group = f.path === '@pc' ? 'drives' : f.path === '@devices' && usbDevices.length ? 'devices' : ''
+    const arrow = group ?
+      `<span class="arrow" data-act="${group}">${icon(collapsed.has(group) ? 'next' : 'down', 12)}</span>` : ''
+    return `<button data-go="${esc(f.path)}" class="${tab.path===f.path?'on ':''}${sub?'sub':''}" aria-label="${esc(f.name)}">${arrow}${glyph(f.icon,20)}<span class="clip">${esc(f.name)}</span>${pin?'<span class="pin">'+icon('pin',14)+'</span>':''}</button>`
   }
   $('#links').innerHTML = ['@home', '@gallery', '@stars'].map(p => link({
       path: p,
@@ -331,20 +349,45 @@ function showSide() {
       name: label('@pc'),
       icon: 'pc'
     }) +
-    (collapsed.has('drives') ? '' : data.drives.map(d => link(d, true)).join('')) +
+    (collapsed.has('drives') ? '' : data.drives.filter(d => !d.network).map(d => link(d, true)).join('')) +
     link({
       path: data.home,
       name: label(data.home),
       icon: 'user'
     }, true)
-  $('#options').innerHTML = btn('settings', 'gear', tr('settings'), tr('settings'))
+  if (hasDevices) {
+    $('#links').insertAdjacentHTML('beforeend', '<hr>' +
+      link({path: '@devices', name: tr('devices'), icon: 'devices'}) +
+      (collapsed.has('devices') ? '' : deviceLinks()))
+  }
+  if (hasNetwork) {
+    $('#links').insertAdjacentHTML('beforeend', '<hr>' +
+      link({path: '@network', name: tr('network'), icon: 'network'}) +
+      data.drives.filter(d => d.network).map(d => link(d, true)).join(''))
+  }
   applySidebar()
 }
 
 function showTools() {
+  const common = btn('more', 'more', tr('more')) + space +
+    btn('details', 'details', tr('detailsTip'), tr('details'), details ? 'class="on"' : '') +
+    sep + btn('settings', 'gear', tr('settings'), '', 'aria-haspopup="true"', 19)
+  if (tab.path === '@network' || tab.path === '@devices') {
+    $('#tools').innerHTML = btn('refresh', 'refresh', tr('refreshTip'), tr('refresh')) +
+      (tab.path === '@devices' && one()?.files ? btn('open', 'folder', tr('phoneFiles'), tr('phoneFiles')) : '') +
+      (tab.path === '@network' ?
+        btn('disconnect', 'eject', tr('disconnect'), tr('disconnect'), one()?.network ? '' : 'disabled') : '') +
+      sep + common
+    $('#views').innerHTML = ''
+    return
+  }
   const oneFile = one(),
     active = selected.size && !chosen().some(protectedPath) ? '' : 'disabled'
-  $('#tools').innerHTML = btn('new', 'new', tr('new'), tr('new'), normal() || tab.path === '@home' ? '' :
+  if (phonePath(tab.path)) {
+    $('#tools').innerHTML = btn('open', 'open', tr('open'), tr('open'), oneFile ? '' : 'disabled') +
+      btn('copy', 'copy', tr('copyTip'), tr('copy'), selected.size && chosen().every(f => !f.dir) ? '' : 'disabled') + sep +
+      btn('sort', 'sort', tr('sort'), tr('sort')) + btn('view', 'list', tr('view'), tr('view')) + sep + common
+  } else $('#tools').innerHTML = btn('new', 'new', tr('new'), tr('new'), normal() || tab.path === '@home' ? '' :
       'disabled') + sep +
     btn('cut', 'cut', tr('cutTip'), '', active) + btn('copy', 'copy', tr('copyTip'), '',
       active) +
@@ -353,9 +396,7 @@ function showTools() {
     btn('star', 'star', tr('favorites'), '', oneFile ? data.settings.stars.includes(oneFile.path) ? 'class="on"' :
       '' : 'disabled') +
     btn('trash', 'trash', tr('trashTip'), '', active) + sep +
-    btn('sort', 'sort', tr('sort'), tr('sort')) + btn('view', 'list', tr('view'), tr('view')) + sep +
-    btn('more', 'more', tr('more')) + space + btn('details', 'details', tr('detailsTip'), tr('details'),
-      details ? 'class="on"' : '')
+    btn('sort', 'sort', tr('sort'), tr('sort')) + btn('view', 'list', tr('view'), tr('view')) + sep + common
   $('#views').innerHTML = btn('list', 'list', tr('list'), '', tab.view == 'list' ? 'class="on"' : '', 16) +
     btn('grid', 'grid', tr('icons'), '', tab.view == 'grid' ? 'class="on"' : '', 16)
 }
@@ -384,7 +425,7 @@ const thumbs = new IntersectionObserver(entries => {
   root: main
 })
 
-const measurable = f => f?.dir && !f.link && f.icon !== 'drive'
+const measurable = f => f?.dir && !f.phone && !f.link && f.icon !== 'drive' && !data.drives.some(d => d.path === f.path)
 let sizeTask = null
 
 function stopMeasuring() {
@@ -448,9 +489,9 @@ function measureFolder(f) {
 
 function renderFile(f, tile = false) {
   const idx = items.push(f) - 1
-  const attrs = `data-i="${idx}" title="${esc(f.path)}"`
+  const attrs = `data-i="${idx}" title="${esc(f.phone ? phoneDisplay(f.path) : f.path)}"`
   const art = fileIcon(f, tile ? 90 : 24)
-  const pic = f.icon === 'image' ? `<span data-thumb="${idx}">${art}</span>` : art
+  const pic = !f.phone && f.icon === 'image' ? `<span data-thumb="${idx}">${art}</span>` : art
   const cut = clip?.cut && clip.paths.includes(f.path) ? ' cut' : ''
   if (tile)
   return `<div ${attrs} class="tile${cut}"><div class="art">${pic}</div><span>${esc(f.name)}</span></div>`
@@ -483,7 +524,7 @@ function listing(files) {
     '@home': tr('noRecent'),
     '@stars': tr('noFavorites'),
     '@gallery': tr('noPhotos')
-  })[tab.path] || tr('empty')
+  })[tab.path] || (phonePath(tab.path) && tab.path.split('/').length === 2 && tab.path.endsWith('/apps') ? tr('noSharedApps') : tr('empty'))
   const help = tab.path === '@stars' ? tr('favoritesHelp') : tab.path ===
     '@gallery' ? tr('galleryHelp') : ''
   return head + (files.length ?
@@ -511,7 +552,11 @@ function showFiles() {
   if (tab.path === '@home' && filter && !tab.deep) files.unshift(...data.pins.filter(f => f.name.toLowerCase()
     .includes(filter)))
   let html = ''
-  if (tab.path === '@home' && !tab.deep && !filter) {
+  if (tab.path === '@network') {
+    html = networkPage(filter)
+  } else if (tab.path === '@devices') {
+    html = devicesPage(filter)
+  } else if (tab.path === '@home' && !tab.deep && !filter) {
     if (data.pins.length) html += section('quickAccess', tr('quickAccess'), () => '<div class="tiles quick">' +
       data.pins.map(f => renderFile(f, true)).join('') + '</div>')
     html += section('recent', tr('recent'), () => listing(files))
@@ -544,12 +589,15 @@ function update() {
   showDetails()
 }
 
+const itemCount = () => items.length + (tab.path === '@network' ? serverCount : 0)
+
 function showStatus() {
   const sel = chosen()
   const size = sel.length === 1 && measurable(sel[0]) ? '  ·  ' + sizeText(sel[0]) :
-    sel.length && !sel.some(f => f.dir) ? '  ·  ' + bytes(sel.reduce((n, f) => n + f.size, 0)) : ''
+    sel.length && !sel.some(f => f.dir || f.device) ? '  ·  ' + bytes(sel.reduce((n, f) => n + f.size, 0)) : ''
   $('#status').textContent = [
-    tr('itemCount', items.length),
+    tr('itemCount', itemCount()),
+    phonePath(tab.path) && tr('phoneReadOnly'),
     sel.length && tr('selected', sel.length) + size,
     data.limit && tr('limited'),
     data.skipped && tr('skipped', data.skipped)
@@ -562,11 +610,16 @@ function showDetails(f = one()) {
   if (!details) return
   const many = selected.size > 1
   const path = f?.path ?? tab.path
-  const pathRow = virtual(path) ? '' :
+  const pathRow = virtual(path) || phonePath(path) || f?.device ? '' :
     `<dt class="path-label">${many ? tr('currentFolder') : tr('path')}
       ${btn('copyPath', 'copy', tr('copyPath'), tr('copy'), '', 15)}
     </dt><dd id="detailPath"></dd>`
-  const pairs = f ? [
+  const pairs = f?.device ? [
+    [tr('type'), tr(f.mobile ? 'mobileDevice' : 'usbDevice')],
+    [tr('manufacturer'), f.vendor],
+    [tr('connection'), 'USB'],
+    ['VID:PID', f.product]
+  ] : f ? [
     [tr('type'), kind(f)],
     [tr('size'), f.sizeError ? errorMessage(f.sizeError) : sizeText(f)],
     [tr('contents'), f.stats && tr('counts', f.stats.files, f.stats.folders)],
@@ -574,7 +627,7 @@ function showDetails(f = one()) {
     [tr('modified'), date(f.modified)],
     [tr('free'), f.free && bytes(f.free)]
   ] : [
-    [tr('items'), selected.size || items.length]
+    [tr('items'), selected.size || itemCount()]
   ]
   pane.innerHTML = '<div class="bar">' + tr('details') + btn('details', 'close', tr('close'), '', '', 14) +
     '</div><div class="preview">' + (f ? fileIcon(f, 120) : glyph(many ? 'folder' : placeIcon(tab.path),
@@ -585,12 +638,17 @@ function showDetails(f = one()) {
   if (f && ['image', 'text', 'code'].includes(f.icon)) {
     const box = pane.querySelector('.preview'),
       image = f.icon === 'image'
-    request(image ? 'thumb' : 'text', {
-      path: f.path,
-      flag: true
-    }).then(value => {
+    const preview = async () => {
+      if (!box.isConnected) return
+      const value = await request(f.phone ? 'phonePreview' : image ? 'thumb' : 'text', {
+        path: f.path,
+        flag: !f.phone || image
+      })
       if (value && box.isConnected) box.innerHTML = image ? '<img alt="" src="' + value + '">' : '<pre>' +
         esc(value) + '</pre>'
-    }).catch(() => {})
+    }
+    // Avoid queuing transfers while moving the selection with the arrow keys.
+    if (f.phone) setTimeout(() => { if (!working) preview().catch(() => {}) }, 250)
+    else preview().catch(() => {})
   }
 }

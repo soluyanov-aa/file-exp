@@ -1,6 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod actions;
 mod catalog;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod devices;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod phone;
 mod i18n;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -8,6 +12,8 @@ mod linux;
 use tao::platform::unix::WindowExtUnix;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod network;
 
 use actions::Request;
 use catalog::Settings;
@@ -99,10 +105,19 @@ fn main() -> wry::Result<()> {
                     let next = tasks.lock().unwrap().recv();
                     let Ok(req) = next else { break };
                     let result = match req.op.as_str() {
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        "devices" => devices::list(),
                         "list" => {
                             let snapshot = settings.lock().unwrap().clone();
                             catalog::list(&snapshot, &req.path, &req.name)
                         }
+                        #[cfg(target_os = "macos")]
+                        "volumes" => {
+                            let home = dirs::home_dir().unwrap_or_else(|| "/".into());
+                            Ok(Value::Array(catalog::volumes(&home)))
+                        }
+                        #[cfg(target_os = "macos")]
+                        "discover" => network::discover(),
                         #[cfg(target_os = "macos")]
                         "applications" => macos::applications(req.path.as_ref()),
                         #[cfg(target_os = "macos")]
@@ -124,12 +139,13 @@ fn main() -> wry::Result<()> {
             let id = req.id;
             let mut snapshot = settings.lock().unwrap().clone();
             let changing_language = req.op == "language";
+            let preference = changing_language || req.op == "server";
             let result = actions::apply(&mut snapshot, req);
             let saved = snapshot.save();
             if changing_language && result.is_ok() && saved.is_ok() {
                 let _ = events.send_event(Message::Language(snapshot.language));
             }
-            if !changing_language || saved.is_ok() {
+            if !preference || saved.is_ok() {
                 *settings.lock().unwrap() = snapshot;
             }
             respond(&events, id, result.and_then(|v| saved.map(|_| v)));
@@ -149,6 +165,8 @@ fn main() -> wry::Result<()> {
                 &format!("const translations = {};", *i18n::MESSAGES),
                 include_str!("../ui/i18n.js"),
                 include_str!("../ui/app.js"),
+                include_str!("../ui/network.js"),
+                include_str!("../ui/devices.js"),
                 include_str!("../ui/commands.js"),
             ]
             .join("\n"),
@@ -158,6 +176,40 @@ fn main() -> wry::Result<()> {
         use gtk::prelude::GtkWindowExt;
         window.gtk_window().set_icon_name(Some("file-exp"));
         window.gtk_window().clone()
+    };
+    #[cfg(target_os = "macos")]
+    let network_tx = {
+        let (network_tx, requests) = mpsc::channel::<Request>();
+        let events = proxy.clone();
+        // Keep the system sign-in dialog off the directory and file operation queues.
+        std::thread::spawn(move || {
+            for request in requests {
+                let result = match request.op.as_str() {
+                    "connect" => network::connect(&request.path),
+                    "disconnect" => network::disconnect(&request.path),
+                    _ => unreachable!(),
+                };
+                respond(&events, request.id, result);
+            }
+        });
+        network_tx
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let phone_tx = {
+        let (tx, requests) = mpsc::channel::<Request>();
+        let events = proxy.clone();
+        // Keep USB transfers off the folder queue and serialize exclusive MTP sessions.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            for request in requests {
+                let result = match &runtime {
+                    Ok(rt) => phone::handle(rt, &request),
+                    Err(_) => Err("errPhoneRead".into()),
+                };
+                respond(&events, request.id, result);
+            }
+        });
+        tx
     };
     let web = wry::WebViewBuilder::new()
         .with_initialization_script(format!(
@@ -177,11 +229,19 @@ fn main() -> wry::Result<()> {
                 "window" => {
                     let _ = proxy.send_event(Message::Window(r.name));
                 }
-                "list" => {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                "phoneList" | "phonePreview" | "phoneOpen" | "phoneCopy" => {
+                    let _ = phone_tx.send(r);
+                }
+                "list" | "devices" => {
                     let _ = scan.send(r);
                 }
                 #[cfg(target_os = "macos")]
-                "applications" | "terminal" => {
+                "connect" | "disconnect" => {
+                    let _ = network_tx.send(r);
+                }
+                #[cfg(target_os = "macos")]
+                "volumes" | "discover" | "applications" | "terminal" => {
                     let _ = scan.send(r);
                 }
                 #[cfg(target_os = "macos")]
