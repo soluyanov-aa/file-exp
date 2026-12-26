@@ -20,7 +20,7 @@ idevice = { version = "0.1.68", default-features = false, features = ["ring", "u
 mtp-rs = { version = "0.43.1", features = ["unstable-raw"] }
 nusb = "0.2.5"
 plist = "1"
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "io-util"] }
 tempfile = "3"
 
 [dev-dependencies]
@@ -41,6 +41,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSResponder", "NSSavePanel", "NSWindow", "NSWorkspace",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSFileManager", "NSNetServices", "NSRunLoop", "NSString", "NSURL", "NSValue"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
 
 # The macOS packaging step strips the finished executable using the system tools.
 [profile.release.package.file-exp]

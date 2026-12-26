@@ -186,6 +186,8 @@
   "noSharedApps": "No apps share documents",
   "phoneReadOnly": "Read only",
   "phoneLoading": "Loading file from device…",
+  "firstFrame": "First frame",
+  "phoneNoFrame": "Could not display the first video frame. No file was copied.",
   "phoneNoPreview": "Copy the file to your computer to view it.",
   "errIphone": "Unlock your iPhone or iPad and trust this computer, then open the device again.",
   "errMtp": "Unlock your phone and select File Transfer (MTP) in USB settings. Close other apps using the phone.",

@@ -20,6 +20,7 @@ async function refreshDevices() {
       detached = true
       const root = phoneRoot(d)
       const inside = p => p === root || p.startsWith(root + '/')
+      if (d.files) clearPhonePreviews(root)
       for (const key of phoneNames.keys()) if (inside(key)) phoneNames.delete(key)
       if (clip?.paths.some(inside)) clip = null
       for (const t of tabs) {
@@ -141,23 +142,116 @@ async function phoneList(path) {
   return next
 }
 
+// Keep only encoded previews. Visible rows own their decoded image until they
+// leave the viewport. Account conservatively for two bytes per JS character.
+const phoneCache = new Map(), visiblePreviews = new Map(), previewRequests = new Map()
+let cacheBytes = 0, thumbTimer, loadingThumb = false, previewGeneration = 0
+
+function clearPhonePreviews(root) {
+  previewGeneration++
+  phoneCache.clear()
+  previewRequests.clear()
+  cacheBytes = 0
+  if (dialog.open && dialog.dataset.phone === root) dialog.close()
+}
+
+function phoneImage(f, small = false) {
+  const op = small ? 'phoneThumb' : 'phonePreview'
+  const key = JSON.stringify([op, f.path, f.size, f.modified])
+  const cached = phoneCache.get(key)
+  if (cached) {
+    phoneCache.delete(key)
+    phoneCache.set(key, cached)
+    return Promise.resolve(cached)
+  }
+  if (previewRequests.has(key)) return previewRequests.get(key)
+  const generation = previewGeneration
+  const task = request(op, {path: f.path, flag: true}).then(src => {
+    if (generation !== previewGeneration || !src) return null
+    phoneCache.set(key, src)
+    cacheBytes += src.length * 2
+    while (cacheBytes > 64 * 1024 * 1024 || phoneCache.size > 256) {
+      const oldest = phoneCache.keys().next().value
+      cacheBytes -= phoneCache.get(oldest).length * 2
+      phoneCache.delete(oldest)
+    }
+    return src
+  }).finally(() => {
+    if (generation === previewGeneration) previewRequests.delete(key)
+  })
+  previewRequests.set(key, task)
+  return task
+}
+
+// Submit one background transfer at a time so navigation and selected previews
+// never wait behind a whole folder of stale USB requests.
+async function loadVisiblePreviews() {
+  if (loadingThumb) return
+  loadingThumb = true
+  try {
+    while (visiblePreviews.size) {
+      const [el, f] = visiblePreviews.entries().next().value
+      visiblePreviews.delete(el)
+      if (!el.isConnected) continue
+      const src = await phoneImage(f, true).catch(() => null)
+      if (src && el.isConnected && el.dataset.visible && !visiblePreviews.has(el)) {
+        const img = new Image()
+        img.alt = ''
+        img.src = src
+        el.prepend(img)
+      }
+    }
+  } finally {
+    loadingThumb = false
+  }
+}
+
+const phoneThumbs = new IntersectionObserver(entries => {
+  for (const {target: el, isIntersecting} of entries) {
+    if (!el.isConnected) continue
+    if (isIntersecting) {
+      el.dataset.visible = '1'
+      visiblePreviews.set(el, items[+el.dataset.phoneThumb])
+    } else {
+      delete el.dataset.visible
+      visiblePreviews.delete(el)
+      el.querySelector('img')?.remove()
+    }
+  }
+  clearTimeout(thumbTimer)
+  thumbTimer = setTimeout(loadVisiblePreviews, 100)
+}, {root: main})
+
+function resetPhoneThumbs() {
+  clearTimeout(thumbTimer)
+  phoneThumbs.disconnect()
+  visiblePreviews.clear()
+}
+
 async function openPhoneFile(f) {
   if (working) return toast(tr('wait'))
   working = true
   toast(tr('phoneLoading'), 0)
   try {
-    if (window.platform === 'macos') {
+    const image = f.icon === 'image' || f.videoFrame
+    if (f.icon === 'film' && !f.videoFrame) throw Error(tr('phoneNoFrame'))
+    if (window.platform === 'macos' && !image) {
       await request('phoneOpen', {path: f.path})
     } else {
-      const image = f.icon === 'image'
       if (!image && !['text', 'code'].includes(f.icon)) throw Error(tr('phoneNoPreview'))
-      const value = await request('phonePreview', {path: f.path, flag: image})
+      const value = image ? await phoneImage(f) : await request('phonePreview', {path: f.path})
       if (value == null) throw Error(tr('phoneNoPreview'))
+      dialog.classList.toggle('photo-dialog', image)
+      dialog.dataset.phone = f.path.split('/')[0]
       dialog.innerHTML = `<form method="dialog" class="phone-preview">
-        <h2 class="clip">${esc(f.name)}</h2>
+        <h2 class="clip">${f.videoFrame ? tr('firstFrame') + ' · ' : ''}${esc(f.name)}</h2>
         ${image ? `<img alt="" src="${value}">` : `<pre>${esc(value)}</pre>`}
         <div class="actions"><button>${tr('close')}</button></div></form>`
-      dialog.onclose = null
+      dialog.onclose = () => {
+        delete dialog.dataset.phone
+        dialog.classList.remove('photo-dialog')
+        dialog.replaceChildren()
+      }
       dialog.showModal()
     }
     toast('')

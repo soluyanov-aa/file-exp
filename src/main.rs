@@ -201,9 +201,22 @@ fn main() -> wry::Result<()> {
         // Keep USB transfers off the folder queue and serialize exclusive MTP sessions.
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-            for request in requests {
+            let mut session = None;
+            loop {
+                let request = if session.is_some() {
+                    match requests.recv_timeout(std::time::Duration::from_secs(8)) {
+                        Ok(req) => req,
+                        Err(_) => {
+                            session = None;
+                            continue;
+                        }
+                    }
+                } else {
+                    let Ok(req) = requests.recv() else { break };
+                    req
+                };
                 let result = match &runtime {
-                    Ok(rt) => phone::handle(rt, &request),
+                    Ok(rt) => phone::handle(rt, &request, &mut session),
                     Err(_) => Err("errPhoneRead".into()),
                 };
                 respond(&events, request.id, result);
@@ -212,6 +225,7 @@ fn main() -> wry::Result<()> {
         tx
     };
     let web = wry::WebViewBuilder::new()
+        .with_incognito(true)
         .with_initialization_script(format!(
             "window.startPath={};window.initialLanguage='{}';window.platform='{}';window.customFrame=window.platform==='macos';",
             json!(initial),
@@ -230,7 +244,7 @@ fn main() -> wry::Result<()> {
                     let _ = proxy.send_event(Message::Window(r.name));
                 }
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
-                "phoneList" | "phonePreview" | "phoneOpen" | "phoneCopy" => {
+                "phoneList" | "phonePreview" | "phoneThumb" | "phoneOpen" | "phoneCopy" => {
                     let _ = phone_tx.send(r);
                 }
                 "list" | "devices" => {

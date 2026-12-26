@@ -186,6 +186,8 @@
   "noSharedApps": "没有应用共享文稿",
   "phoneReadOnly": "只读",
   "phoneLoading": "正在从设备加载文件…",
+  "firstFrame": "首帧",
+  "phoneNoFrame": "无法显示视频首帧。未复制文件。",
   "phoneNoPreview": "请将文件复制到电脑上查看。",
   "errIphone": "请解锁 iPhone 或 iPad 并信任此电脑，然后重新打开设备。",
   "errMtp": "请解锁手机，在 USB 设置中选择“文件传输”(MTP)，并关闭其他正在使用该手机的应用。",

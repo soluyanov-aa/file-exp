@@ -17,9 +17,23 @@ use mtp_rs::mtp::{ByteRange, MtpDevice, ObjectHandle, Storage, StorageId};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, time::Duration};
 
+#[cfg(target_os = "macos")]
+mod image_io;
+#[cfg(target_os = "macos")]
+mod video;
+
 const APPLE: &str = "errIphone";
 const ANDROID: &str = "errMtp";
 const READ: &str = "errPhoneRead";
+const PHOTO_LIMIT: u64 = 32 * 1024 * 1024;
+
+fn photo_icon(ext: &str, name: &str) -> &'static str {
+    #[cfg(target_os = "macos")]
+    if matches!(ext, "heic" | "heif") {
+        return "image";
+    }
+    file_icon(ext, name)
+}
 
 fn valid(part: &str) -> bool {
     !matches!(part, "" | "." | "..") && !part.contains(['/', '\\', '\0'])
@@ -44,10 +58,10 @@ fn entry(name: &str, size: Option<u64>, modified: Option<i64>) -> Value {
     let icon = if size.is_none() {
         "folder"
     } else {
-        file_icon(&ext, name)
+        photo_icon(&ext, name)
     };
     json!({"key":name, "name":name, "dir":size.is_none(), "icon":icon, "ext":ext,
-           "size":size, "modified":modified, "phone":true})
+           "size":size, "modified":modified, "phone":true, "videoFrame":size.is_some() && video_format(&ext)})
 }
 
 fn folder(key: &str, name: &str) -> Value {
@@ -186,33 +200,11 @@ impl Phone {
             Self::Apple(provider) => {
                 let (mut afc, folder) = apple_folder(provider, parent).await?;
                 let path = format!("{folder}/{name}");
-                let stat = afc.get_file_info_raw(&path).await.map_err(|_| READ)?;
-                if stat.get("st_ifmt").map(String::as_str) != Some("S_IFREG") {
-                    return Err(READ.into());
-                }
-                let mut left = stat
-                    .get("st_size")
-                    .and_then(|n| n.parse::<u64>().ok())
-                    .ok_or(READ)?;
-                if left > limit {
-                    return Err("phoneNoPreview".into());
-                }
-                let mut file = afc
-                    .open(path, AfcFopenMode::RdOnly)
-                    .await
-                    .map_err(|_| READ)?;
-                while left > 0 {
-                    let bytes = file
-                        .read_n(left.min(512 * 1024) as usize)
-                        .await
-                        .map_err(|_| READ)?;
-                    if bytes.is_empty() || bytes.len() as u64 > left {
-                        return Err(READ.into());
-                    }
-                    out.write_all(&bytes)?;
-                    left -= bytes.len() as u64;
-                }
-                file.close().await.map_err(|_| READ)?;
+                read_apple(&mut afc, path, limit, |chunk| {
+                    out.write_all(chunk)?;
+                    Ok(true)
+                })
+                .await?;
             }
             Self::Android(device) => {
                 let (storage, parent) = mtp_folder(device, parent).await?;
@@ -310,7 +302,7 @@ async fn shared_apps(provider: &UsbmuxdProvider) -> Result<Vec<Value>> {
 }
 
 async fn apple_folder(provider: &UsbmuxdProvider, parts: &[&str]) -> Result<(AfcClient, String)> {
-    let (mut afc, mut path, rest) = match parts {
+    let (mut afc, path, rest) = match parts {
         ["media", rest @ ..] => (
             AfcClient::connect(provider).await.map_err(|_| APPLE)?,
             String::new(),
@@ -325,6 +317,11 @@ async fn apple_folder(provider: &UsbmuxdProvider, parts: &[&str]) -> Result<(Afc
         }
         _ => return Err(READ.into()),
     };
+    let folder = checked_folder(&mut afc, path, rest).await?;
+    Ok((afc, folder))
+}
+
+async fn checked_folder(afc: &mut AfcClient, mut path: String, rest: &[&str]) -> Result<String> {
     for part in rest {
         path.push('/');
         path.push_str(part);
@@ -333,7 +330,56 @@ async fn apple_folder(provider: &UsbmuxdProvider, parts: &[&str]) -> Result<(Afc
             return Err(READ.into());
         }
     }
-    Ok((afc, path))
+    Ok(path)
+}
+
+async fn apple_size(afc: &mut AfcClient, path: &str) -> Result<u64> {
+    let stat = afc.get_file_info_raw(path).await.map_err(|_| READ)?;
+    if stat.get("st_ifmt").map(String::as_str) != Some("S_IFREG") {
+        return Err(READ.into());
+    }
+    stat.get("st_size")
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| READ.into())
+}
+
+// Stop at the first chunk when it already contains a usable embedded thumbnail.
+async fn read_apple(
+    afc: &mut AfcClient,
+    path: String,
+    limit: u64,
+    mut receive: impl FnMut(&[u8]) -> Result<bool>,
+) -> Result<()> {
+    let mut left = apple_size(afc, &path).await?;
+    if left > limit {
+        return Err("phoneNoPreview".into());
+    }
+    let mut file = afc
+        .open(path, AfcFopenMode::RdOnly)
+        .await
+        .map_err(|_| READ)?;
+    let result: Result<()> = async {
+        let mut chunk = 128 * 1024;
+        while left > 0 {
+            let bytes = file
+                .read_n(left.min(chunk) as usize)
+                .await
+                .map_err(|_| READ)?;
+            if bytes.is_empty() || bytes.len() as u64 > left {
+                return Err(READ.into());
+            }
+            if !receive(&bytes)? {
+                break;
+            }
+            left -= bytes.len() as u64;
+            chunk = 512 * 1024;
+        }
+        Ok(())
+    }
+    .await;
+    let closed = file.close().await;
+    result?;
+    closed.map_err(|_| READ.into())
 }
 
 async fn save(phone: &Phone, parts: &[&str], folder: &Path) -> Result<std::path::PathBuf> {
@@ -348,13 +394,117 @@ async fn save(phone: &Phone, parts: &[&str], folder: &Path) -> Result<std::path:
     Ok(dest)
 }
 
-async fn process(req: &Request) -> Result<Value> {
+const THUMB_SIDE: u32 = 224;
+const PREVIEW_SIDE: u32 = 1600;
+
+fn video_format(ext: &str) -> bool {
+    cfg!(target_os = "macos") && matches!(ext, "mov" | "mp4" | "m4v")
+}
+
+fn preview_extension(parts: &[&str]) -> Result<String> {
+    let name = parts.last().ok_or(READ)?;
+    let ext = name.rsplit_once('.').ok_or(READ)?.1.to_ascii_lowercase();
+    if photo_icon(&ext, name) != "image" && !video_format(&ext) {
+        return Err("phoneNoPreview".into());
+    }
+    Ok(ext)
+}
+
+#[cfg(target_os = "macos")]
+fn camera_format(ext: &str) -> bool {
+    matches!(ext, "heic" | "heif" | "jpg" | "jpeg")
+}
+
+fn embedded_thumbnail(_ext: &str, _prefix: &[u8]) -> Option<Value> {
+    #[cfg(target_os = "macos")]
+    if camera_format(_ext) {
+        return image_io::thumbnail(_prefix.to_vec(), THUMB_SIDE, true).ok();
+    }
+    None
+}
+
+fn decode_photo(bytes: Vec<u8>, _ext: &str, small: bool) -> Result<Value> {
+    let side = if small { THUMB_SIDE } else { PREVIEW_SIDE };
+    #[cfg(target_os = "macos")]
+    if camera_format(_ext) {
+        return image_io::thumbnail(bytes, side, false);
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    actions::thumbnail(reader, side).map_err(|_| "phoneNoPreview".into())
+}
+
+// Reuse only the read-only media connection for a burst of visible previews.
+// Drop it on idle, error, timeout, device change or any other operation.
+pub struct MediaSession {
+    id: String,
+    afc: AfcClient,
+}
+
+async fn process(req: &Request, session: &mut Option<MediaSession>) -> Result<Value> {
     let path = if req.op == "phoneCopy" {
         req.paths.first().and_then(|p| p.to_str()).ok_or(READ)?
     } else {
         &req.path
     };
+    let previous = session.take();
     let (id, parts) = parse(path)?;
+    let small = req.op == "phoneThumb";
+    if (small || (req.op == "phonePreview" && req.flag))
+        && let ["media", rest @ ..] = parts.as_slice()
+    {
+        let ext = preview_extension(rest)?;
+        let (name, parent) = rest.split_last().ok_or(READ)?;
+        let mut media = match previous.filter(|s| s.id == id) {
+            Some(s) => s,
+            None => {
+                let Phone::Apple(provider) = Phone::connect(id).await? else {
+                    return Err(READ.into());
+                };
+                MediaSession {
+                    id: id.into(),
+                    afc: AfcClient::connect(&provider).await.map_err(|_| APPLE)?,
+                }
+            }
+        };
+        let folder = checked_folder(&mut media.afc, String::new(), parent).await?;
+        #[cfg(target_os = "macos")]
+        if video_format(&ext) {
+            let side = if small { THUMB_SIDE } else { PREVIEW_SIDE };
+            let value = video::apple(
+                &mut media.afc,
+                format!("{folder}/{name}"),
+                ext == "mov",
+                side,
+            )
+            .await?;
+            *session = Some(media);
+            return Ok(value);
+        }
+        let mut bytes = Vec::new();
+        let mut embedded: Option<Value> = None;
+        read_apple(
+            &mut media.afc,
+            format!("{folder}/{name}"),
+            PHOTO_LIMIT,
+            |chunk| {
+                if small && bytes.is_empty() {
+                    embedded = embedded_thumbnail(&ext, chunk);
+                    if embedded.is_some() {
+                        return Ok(false);
+                    }
+                }
+                bytes.extend_from_slice(chunk);
+                Ok(true)
+            },
+        )
+        .await?;
+        *session = Some(media);
+        return match embedded {
+            Some(value) => Ok(value),
+            None => decode_photo(bytes, &ext, small),
+        };
+    }
+    drop(previous);
     let phone = Phone::connect(id).await?;
     let result = run(&phone, req, id, &parts).await;
     if let Phone::Android(device) = phone {
@@ -380,6 +530,19 @@ async fn run(phone: &Phone, req: &Request, id: &str, parts: &[&str]) -> Result<V
         }
         #[cfg(target_os = "macos")]
         "phoneOpen" => {
+            // Never hand phone movies to Quick Look, even when the codec or
+            // transport cannot supply the first frame.
+            let name = parts.last().ok_or(READ)?;
+            let ext = name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .unwrap_or_default();
+            if file_icon(&ext, name) == "film" {
+                return Err("phoneNoFrame".into());
+            }
+            if preview_extension(parts).is_ok() {
+                return Err("phoneNoPreview".into());
+            }
             // Keep the private copy only for the lifetime of the Quick Look panel.
             let tmp = tempfile::tempdir()?;
             let path = save(phone, parts, tmp.path()).await?;
@@ -395,38 +558,63 @@ async fn run(phone: &Phone, req: &Request, id: &str, parts: &[&str]) -> Result<V
             });
             Ok(Value::Null)
         }
-        "phonePreview" => {
-            let mut tmp = tempfile::NamedTempFile::new()?;
-            phone
-                .read(
-                    parts,
-                    &mut tmp,
-                    if req.flag {
-                        32 * 1024 * 1024
-                    } else {
-                        1024 * 1024
-                    },
-                )
-                .await?;
-            actions::preview(&Request {
-                op: if req.flag { "thumb" } else { "text" }.into(),
-                path: tmp.path().to_str().ok_or(READ)?.into(),
-                flag: true,
-                ..Request::default()
-            })
+        "phonePreview" if !req.flag => {
+            let mut bytes = Vec::new();
+            phone.read(parts, &mut bytes, 1024 * 1024).await?;
+            Ok(actions::text_preview(&bytes))
+        }
+        "phonePreview" | "phoneThumb" => {
+            let ext = preview_extension(parts)?;
+            #[cfg(target_os = "macos")]
+            if video_format(&ext) {
+                let side = if req.op == "phoneThumb" {
+                    THUMB_SIDE
+                } else {
+                    PREVIEW_SIDE
+                };
+                let (name, parent) = parts.split_last().ok_or(READ)?;
+                return match phone {
+                    Phone::Apple(provider) => {
+                        let (mut afc, folder) = apple_folder(provider, parent).await?;
+                        video::apple(&mut afc, format!("{folder}/{name}"), ext == "mov", side).await
+                    }
+                    Phone::Android(device) => {
+                        if !device.capabilities().supports_partial_download {
+                            return Err("phoneNoFrame".into());
+                        }
+                        let (storage, parent) = mtp_folder(device, parent).await?;
+                        let object = storage
+                            .list_objects(parent)
+                            .await
+                            .map_err(|_| ANDROID)?
+                            .into_iter()
+                            .find(|o| o.filename == *name && o.is_file())
+                            .ok_or(READ)?;
+                        video::android(&storage, object.handle, object.size, ext == "mov", side)
+                            .await
+                    }
+                };
+            }
+            let mut bytes = Vec::new();
+            phone.read(parts, &mut bytes, PHOTO_LIMIT).await?;
+            decode_photo(bytes, &ext, req.op == "phoneThumb")
         }
         _ => Err("errCommand".into()),
     }
 }
 
-pub fn handle(runtime: &tokio::runtime::Runtime, req: &Request) -> Result<Value> {
+pub fn handle(
+    runtime: &tokio::runtime::Runtime,
+    req: &Request,
+    session: &mut Option<MediaSession>,
+) -> Result<Value> {
     runtime.block_on(async {
         let seconds = match req.op.as_str() {
             "phoneOpen" | "phoneCopy" => 3600,
             "phoneList" => 120,
             _ => 30,
         };
-        tokio::time::timeout(Duration::from_secs(seconds), process(req))
+        tokio::time::timeout(Duration::from_secs(seconds), process(req, session))
             .await
             .map_err(|_| READ)?
     })
@@ -488,6 +676,152 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "requires a trusted iPhone with a local HEIC or JPEG in DCIM"]
+    fn connected_iphone_photo() {
+        check_camera_preview(&["heic", "jpg", "jpeg"], false);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "requires a trusted iPhone with a local MOV or MP4 in DCIM"]
+    fn connected_iphone_video() {
+        check_camera_preview(&["mov", "mp4", "m4v"], true);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_camera_preview(extensions: &[&str], video: bool) {
+        use base64::prelude::*;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let info = nusb::list_devices()
+                .await
+                .unwrap()
+                .find(|d| d.product_string() == Some("iPhone"))
+                .expect("iPhone");
+            let id = devices::usb_id(&info);
+            let phone = Phone::connect(&id).await.expect("USB");
+            let (mut afc, _) = apple_folder(
+                match &phone {
+                    Phone::Apple(p) => p,
+                    _ => unreachable!(),
+                },
+                &["media"],
+            )
+            .await
+            .unwrap();
+            for folder in afc.list_dir("/DCIM").await.unwrap() {
+                if !valid(&folder) {
+                    continue;
+                }
+                let Ok(files) = afc.list_dir(format!("/DCIM/{folder}")).await else {
+                    continue;
+                };
+                for ext in extensions {
+                    let Some(file) = files
+                        .iter()
+                        .find(|f| valid(f) && f.to_lowercase().ends_with(&format!(".{ext}")))
+                    else {
+                        continue;
+                    };
+                    let mut file_for_test = file;
+                    if video {
+                        let mut best = file;
+                        let mut best_size = 0;
+                        for candidate in files
+                            .iter()
+                            .filter(|f| valid(f) && f.to_lowercase().ends_with(&format!(".{ext}")))
+                            .take(30)
+                        {
+                            let path = format!("/DCIM/{folder}/{candidate}");
+                            if let Ok(size) = apple_size(&mut afc, &path).await
+                                && size > best_size
+                            {
+                                best = candidate;
+                                best_size = size;
+                                if size > 32 * 1024 * 1024 {
+                                    break;
+                                }
+                            }
+                        }
+                        file_for_test = best;
+                    }
+                    let mut session = None;
+                    for (op, side) in [
+                        ("phoneThumb", 224),
+                        ("phoneThumb", 224),
+                        ("phonePreview", 1600),
+                    ] {
+                        let start = std::time::Instant::now();
+                        let value = process(
+                            &Request {
+                                op: op.into(),
+                                path: format!("@phone:{id}/media/DCIM/{folder}/{file_for_test}"),
+                                flag: true,
+                                ..Default::default()
+                            },
+                            &mut session,
+                        )
+                        .await
+                        .unwrap();
+                        let bytes = BASE64_STANDARD
+                            .decode(
+                                value
+                                    .as_str()
+                                    .unwrap()
+                                    .strip_prefix("data:image/jpeg;base64,")
+                                    .unwrap(),
+                            )
+                            .unwrap();
+                        let img = image::load_from_memory(&bytes).unwrap();
+                        assert!(img.width().max(img.height()) <= side);
+                        eprintln!(
+                            "{op} {ext} {}x{} {:?}",
+                            img.width(),
+                            img.height(),
+                            start.elapsed()
+                        );
+                    }
+                    return;
+                }
+            }
+            panic!("No matching camera file found");
+        });
+    }
+
+    #[test]
+    fn photo_sizes_and_format_filter() {
+        use base64::prelude::*;
+        assert_eq!(
+            preview_extension(&["clip.MOV"]).is_ok(),
+            cfg!(target_os = "macos")
+        );
+        assert!(preview_extension(&["doc.svg"]).is_err());
+        assert!(decode_photo(vec![0; 20], "jpg", true).is_err());
+        #[cfg(target_os = "macos")]
+        assert_eq!(entry("CAM.HEIC", Some(5000), None)["icon"], "image");
+        for (format, ext) in [
+            (image::ImageFormat::Png, "png"),
+            (image::ImageFormat::Jpeg, "jpg"),
+        ] {
+            let mut input = std::io::Cursor::new(Vec::new());
+            image::RgbImage::new(480, 240)
+                .write_to(&mut input, format)
+                .unwrap();
+            for (small, width) in [(true, THUMB_SIDE), (false, 480)] {
+                let result = decode_photo(input.get_ref().clone(), ext, small).unwrap();
+                let encoded = result.as_str().unwrap().split_once(',').unwrap().1;
+                let bytes = BASE64_STANDARD.decode(encoded).unwrap();
+                let image = image::load_from_memory(&bytes).unwrap();
+                assert_eq!((image.width(), image.height()), (width, width / 2));
+            }
+        }
+    }
+
+    #[test]
     fn android_folders_and_download() {
         use mtp_rs::virtual_device::{VirtualDeviceConfig, VirtualStorageConfig};
         tokio::runtime::Builder::new_current_thread()
@@ -524,6 +858,38 @@ mod tests {
                 assert!(phone.read(file, &mut out, 99).await.is_err());
                 phone.read(file, &mut out, u64::MAX).await.unwrap();
                 assert_eq!(out, content);
+                let text = run(
+                    &phone,
+                    &Request {
+                        op: "phonePreview".into(),
+                        ..Default::default()
+                    },
+                    id,
+                    file,
+                )
+                .await
+                .unwrap();
+                assert_eq!(text.as_str().unwrap().len(), 8192);
+                image::RgbImage::new(32, 24)
+                    .save(tmp.path().join("photo.png"))
+                    .unwrap();
+                let thumb = run(
+                    &phone,
+                    &Request {
+                        op: "phoneThumb".into(),
+                        ..Default::default()
+                    },
+                    id,
+                    &[id, "photo.png"],
+                )
+                .await
+                .unwrap();
+                assert!(
+                    thumb
+                        .as_str()
+                        .unwrap()
+                        .starts_with("data:image/png;base64,")
+                );
                 let dest = tempfile::tempdir().unwrap();
                 let saved = save(&phone, file, dest.path()).await.unwrap();
                 assert_eq!(std::fs::read(&saved).unwrap(), content);

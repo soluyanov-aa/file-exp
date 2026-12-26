@@ -491,7 +491,9 @@ function renderFile(f, tile = false) {
   const idx = items.push(f) - 1
   const attrs = `data-i="${idx}" title="${esc(f.phone ? phoneDisplay(f.path) : f.path)}"`
   const art = fileIcon(f, tile ? 90 : 24)
-  const pic = !f.phone && f.icon === 'image' ? `<span data-thumb="${idx}">${art}</span>` : art
+  const badge = f.videoFrame ? `<span class="frame-tag" aria-label="${esc(tr('firstFrame'))}">${tile ? esc(f.ext.toUpperCase()) : ''}</span>` : ''
+  const pic = f.icon === 'image' || f.videoFrame ?
+    `<span data-${f.phone ? 'phone-' : ''}thumb="${idx}">${art}${badge}</span>` : art
   const cut = clip?.cut && clip.paths.includes(f.path) ? ' cut' : ''
   if (tile)
   return `<div ${attrs} class="tile${cut}"><div class="art">${pic}</div><span>${esc(f.name)}</span></div>`
@@ -540,6 +542,7 @@ function section(id, name, content) {
 
 function showFiles() {
   thumbs.disconnect()
+  resetPhoneThumbs()
   items = []
   const filter = tab.filter.toLowerCase()
   let files = data.items.filter(f => f.name.toLowerCase().includes(filter))
@@ -575,6 +578,7 @@ function showFiles() {
   }
   $('#files').innerHTML = html
   document.querySelectorAll('[data-thumb]').forEach(x => thumbs.observe(x))
+  document.querySelectorAll('[data-phone-thumb]').forEach(x => phoneThumbs.observe(x))
   selected = new Set(chosen().map(x => x.path))
   if (anchor != null && anchor >= items.length) anchor = null
   update()
@@ -604,10 +608,14 @@ function showStatus() {
   ].filter(Boolean).join('\u2003')
 }
 
+let pendingPhoneDetails
 function showDetails(f = one()) {
   const pane = $('#details')
   pane.hidden = !details
-  if (!details) return
+  if (!details) {
+    pane.replaceChildren()
+    return
+  }
   const many = selected.size > 1
   const path = f?.path ?? tab.path
   const pathRow = virtual(path) || phonePath(path) || f?.device ? '' :
@@ -635,20 +643,34 @@ function showDetails(f = one()) {
     '</h3><dl>' + pathRow + pairs.filter(x => x[1]).map(([k, v]) =>
       '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>'
   if (pathRow) $('#detailPath').textContent = path
-  if (f && ['image', 'text', 'code'].includes(f.icon)) {
+  if (f && (f.videoFrame || ['image', 'text', 'code'].includes(f.icon))) {
     const box = pane.querySelector('.preview'),
-      image = f.icon === 'image'
+      image = f.icon === 'image' || f.videoFrame
     const preview = async () => {
       if (!box.isConnected) return
-      const value = await request(f.phone ? 'phonePreview' : image ? 'thumb' : 'text', {
-        path: f.path,
-        flag: !f.phone || image
-      })
+      let value
+      if (f.phone) {
+        // After a slow transfer only the latest selection still has a live pane.
+        if (pendingPhoneDetails) await pendingPhoneDetails.catch(() => {})
+        if (!box.isConnected || working) return
+        pendingPhoneDetails = image ? phoneImage(f) : request('phonePreview', {path: f.path})
+        try {
+          value = await pendingPhoneDetails
+        } finally {
+          pendingPhoneDetails = null
+        }
+      } else {
+        value = await request(image ? 'thumb' : 'text', {path: f.path, flag: true})
+      }
       if (value && box.isConnected) box.innerHTML = image ? '<img alt="" src="' + value + '">' : '<pre>' +
         esc(value) + '</pre>'
     }
     // Avoid queuing transfers while moving the selection with the arrow keys.
-    if (f.phone) setTimeout(() => { if (!working) preview().catch(() => {}) }, 250)
+    if (f.phone) setTimeout(() => {
+      if (!working) preview().catch(() => {
+        if (f.videoFrame && box.isConnected) box.textContent = tr('phoneNoFrame')
+      })
+    }, 250)
     else preview().catch(() => {})
   }
 }

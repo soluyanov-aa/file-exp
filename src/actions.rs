@@ -142,15 +142,27 @@ pub fn preview(req: &Request) -> Result<Value> {
     if req.op == "text" {
         let mut bytes = vec![];
         fs::File::open(path)?.take(8192).read_to_end(&mut bytes)?;
-        if bytes.contains(&0) {
-            return Ok(Value::Null);
-        }
-        return Ok(json!(String::from_utf8_lossy(&bytes)));
+        return Ok(text_preview(&bytes));
     }
     if path.metadata()?.len() > 64 * 1024 * 1024 {
         return Ok(Value::Null);
     }
-    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    thumbnail(reader, if req.flag { 800 } else { 280 })
+}
+
+pub fn text_preview(bytes: &[u8]) -> Value {
+    let bytes = &bytes[..bytes.len().min(8192)];
+    if bytes.contains(&0) {
+        return Value::Null;
+    }
+    json!(String::from_utf8_lossy(bytes))
+}
+
+pub fn thumbnail<R: io::BufRead + io::Seek>(
+    mut reader: image::ImageReader<R>,
+    side: u32,
+) -> Result<Value> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(160 * 1024 * 1024);
     limits.max_image_width = Some(16000);
@@ -161,10 +173,11 @@ pub fn preview(req: &Request) -> Result<Value> {
     let orientation = decoded.orientation()?;
     let mut img = image::DynamicImage::from_decoder(decoded)?;
     img.apply_orientation(orientation);
-    let side = if req.flag { 800 } else { 280 };
     let mut out = io::Cursor::new(Vec::new());
-    img.thumbnail(side, side)
-        .write_to(&mut out, image::ImageFormat::Png)?;
+    if img.width().max(img.height()) > side {
+        img = img.thumbnail(side, side);
+    }
+    img.write_to(&mut out, image::ImageFormat::Png)?;
     Ok(json!(format!(
         "data:image/png;base64,{}",
         BASE64_STANDARD.encode(out.into_inner())

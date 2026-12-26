@@ -1302,6 +1302,66 @@ main {
   accent-color: var(--blue)
 }
 
+[data-phone-thumb] {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none
+}
+
+[data-phone-thumb] img + svg {
+  display: none
+}
+
+.frame-tag {
+  display: none;
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 2px 4px;
+  color: white;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  background: #10131bd9;
+  border-radius: 3px
+}
+
+[data-phone-thumb] img ~ .frame-tag {
+  display: block
+}
+
+.row .frame-tag {
+  right: 0;
+  bottom: 0;
+  padding: 0;
+  width: 10px;
+  height: 8px;
+  background: #10131b;
+  border: 1px solid white;
+  border-radius: 2px
+}
+
+.row .frame-tag::after {
+  content: '';
+  position: absolute;
+  inset: 2px 1px;
+  border-top: 2px dotted white
+}
+
+dialog.photo-dialog {
+  width: fit-content;
+  max-width: 94vw
+}
+
+.photo-dialog img {
+  display: block;
+  margin: auto;
+  max-width: 86vw;
+  max-height: 73vh;
+  border-radius: 5px
+}
+
 .phone-preview img,
 .phone-preview pre {
   max-width: 100%;
